@@ -1,0 +1,8 @@
+{
+  "id": "sharkord-rpc",
+  "name": "Rich Presence",
+  "author": "TheSainEyereg",
+  "description": "Show what people are playing on a Sharkord server.",
+  "sdkVersion": 3,
+  "version": "0.1.0"
+}

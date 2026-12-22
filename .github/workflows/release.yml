@@ -1,0 +1,85 @@
+name: Build release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  plugin:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun run setup
+
+      - name: Check the plugin
+        run: |
+          bun run check
+          bun run test
+
+      - name: Build the plugin
+        run: bun run build
+
+      - name: Prepare the plugin archive
+        id: archive
+        shell: bash
+        run: |
+          plugin=$(bun -p 'require("./manifest.json").id')
+          version=$(bun -p 'require(`./dist/${process.argv[1]}/manifest.json`).version' "$plugin")
+          archive="dist/$plugin-$version.tar.gz"
+          tar -czf "$archive" -C dist "$plugin"
+          echo "path=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Attach the plugin archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+        run: gh release upload -- "$RELEASE_TAG" "$ARCHIVE"
+
+  helper:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: sharkord-rpc-helper-linux-x64
+          - os: windows-2025
+            archive: sharkord-rpc-helper-windows-x64
+          - os: macos-15
+            archive: sharkord-rpc-helper-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Build the helper
+        run: cargo test --manifest-path helper/Cargo.toml && cargo build --release --manifest-path helper/Cargo.toml
+
+      - name: Attach the helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          ARCHIVE: ${{ matrix.archive }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bin="helper/target/release/sharkord-rpc-helper.exe"
+          else
+            bin="helper/target/release/sharkord-rpc-helper"
+          fi
+          gh release upload -- "$RELEASE_TAG" "$bin#$ARCHIVE"

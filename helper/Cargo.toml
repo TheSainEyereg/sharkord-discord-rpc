@@ -1,0 +1,9 @@
+[package]
+name = "sharkord-rpc-helper"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "sharkord-rpc-helper"
+path = "src/main.rs"
