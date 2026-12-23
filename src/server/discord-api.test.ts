@@ -18,14 +18,18 @@ test("settings clamp the rate limit and keep the proxy off by default", () => {
 		enabled: false,
 		rateLimit: 30,
 		useProxy: false,
-		proxyUrl: ""
+		proxyUrl: "",
+		cdnEnabled: false,
+		cdnUseProxy: false
 	});
 	expect(parseSettings({ enabled: true, rateLimit: 0 }).rateLimit).toBe(1);
 	expect(settingsError({
 		enabled: true,
 		rateLimit: 30,
 		useProxy: true,
-		proxyUrl: ""
+		proxyUrl: "",
+		cdnEnabled: false,
+		cdnUseProxy: false
 	})).toBe("proxy URL is empty");
 });
 

@@ -1,15 +1,12 @@
-type TDiscordApiSettings = {
-	enabled: boolean;
-	rateLimit: number;
-	useProxy: boolean;
-	proxyUrl: string;
-};
+import type { TDiscordApiSettings } from "../contract";
 
 const DEFAULT_SETTINGS: TDiscordApiSettings = {
 	enabled: false,
 	rateLimit: 30,
 	useProxy: false,
-	proxyUrl: ""
+	proxyUrl: "",
+	cdnEnabled: false,
+	cdnUseProxy: false
 };
 
 const STORAGE_KEY = "discordApi";
@@ -30,6 +27,8 @@ const parseSettings = (value: unknown): TDiscordApiSettings => {
 		enabled: raw.enabled === true,
 		rateLimit: Math.min(600, Math.max(1, rateLimit)),
 		useProxy: raw.useProxy === true,
+		cdnEnabled: raw.cdnEnabled === true,
+		cdnUseProxy: raw.cdnUseProxy === true,
 		proxyUrl: typeof raw.proxyUrl === "string" ? raw.proxyUrl.trim() : ""
 	};
 };
@@ -56,7 +55,7 @@ const proxyUrlError = (value: string) => {
 };
 
 const settingsError = (settings: TDiscordApiSettings) => {
-	if (settings.useProxy)
+	if ((settings.enabled || settings.cdnEnabled) && settings.useProxy)
 		return proxyUrlError(settings.proxyUrl);
 
 	return undefined;

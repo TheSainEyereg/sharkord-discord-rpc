@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { onLoad, onUnload, presence, tokens, type TPluginCtx } from "./index";
 
 const mockCtx = () => {
@@ -135,9 +135,12 @@ const mockReq = (token: string | undefined, body: string) => {
 const mockRes = () => {
 	let status = 0;
 	let payload = "";
+	const events = new EventEmitter();
 
 	return {
 		res: {
+			once: events.once.bind(events),
+			off: events.off.bind(events),
 			writeHead(code: number) {
 				status = code;
 			},
@@ -401,6 +404,84 @@ test("Discord API proxy rate-limits each helper token", async () => {
 		expect(second.status()).toBe(429);
 	} finally {
 		globalThis.fetch = original;
+		onUnload();
+	}
+});
+
+test("authenticated artwork works independently of helper API access and can reuse the upstream proxy", async () => {
+	const mock = mockCtx();
+	const proxyUrl = "http://login:password@proxy.example:8080";
+	const fetcher = spyOn(globalThis, "fetch");
+	const image = "cdn/app-assets/123/456.png";
+
+	await onLoad(mock.ctx as TPluginCtx);
+
+	const get = async (resource: string, userId?: number) => {
+		const req = mockReq(undefined, "");
+		const reply = mockRes();
+
+		req.url = `/plugins/sharkord-rpc/discord/artwork?resource=${encodeURIComponent(resource)}`;
+		await mock.routes.get("GET /discord/artwork")!(req, reply.res, { userId });
+
+		return reply.status();
+	};
+
+	const save = (enabled: boolean, cdnEnabled: boolean, cdnUseProxy = false) =>
+		mock.actions.get("saveDiscordApiSettings")!({ userId: 7 }, {
+			enabled, useProxy: true, proxyUrl, cdnEnabled, cdnUseProxy
+		});
+
+	try {
+		expect(await get(image, 7)).toBe(403);
+		await save(true, false);
+		expect(await get(image, 7)).toBe(403);
+		await save(false, true);
+
+		const { token } = await mock.actions.get("linkHelper")!({ userId: 7 }) as { token: string };
+		const helper = mockRes();
+
+		await mock.routes.get("GET /discord/detectable")!(mockReq(token, ""), helper.res, {});
+		expect(helper.status()).toBe(403);
+		expect(await get(image)).toBe(401);
+		expect(await get("https://example.com/icon.png", 7)).toBe(400);
+		expect(await get("api/users/123", 7)).toBe(400);
+		expect(fetcher).not.toHaveBeenCalled();
+
+		fetcher.mockResolvedValueOnce(Response.json({ icon: "abc" }));
+		expect(await get("api/applications/123/rpc", 7)).toBe(200);
+		expect(fetcher.mock.calls[0][0]).toBe("https://discord.com/api/v10/applications/123/rpc");
+		expect(fetcher.mock.calls[0][1]).toMatchObject({ proxy: proxyUrl, redirect: "error" });
+
+		const png = () =>
+			new Response("image", { headers: { "Content-Type": "image/png" } });
+
+		fetcher.mockResolvedValueOnce(png());
+		expect(await get(image, 7)).toBe(200);
+		expect(fetcher.mock.calls[1][0]).toBe("https://cdn.discordapp.com/app-assets/123/456.png");
+		expect(fetcher.mock.calls[1][1]).not.toHaveProperty("proxy");
+
+		await save(false, true, true);
+		fetcher.mockResolvedValueOnce(png());
+		expect(await get("media/external/image.png?size=64", 7)).toBe(200);
+		expect(fetcher.mock.calls[2][0]).toBe("https://media.discordapp.net/external/image.png?size=64");
+		expect(fetcher.mock.calls[2][1]).toMatchObject({ proxy: proxyUrl, redirect: "error" });
+
+		fetcher.mockResolvedValueOnce(new Response("<html>"));
+		expect(await get(image, 7)).toBe(502);
+		fetcher.mockResolvedValueOnce(new Response("large", { headers: { "Content-Type": "image/png", "Content-Length": "99999999" } }));
+		expect(await get(image, 7)).toBe(502);
+
+		const snapshot = mockRes();
+
+		await mock.routes.get("GET /presence")!(mockReq(undefined, ""), snapshot.res, { userId: 7 });
+		expect(snapshot.json()).toEqual({ users: [], cdnEnabled: true });
+		await save(true, true);
+		expect(mock.pushes.at(-1)).toEqual({ cdnEnabled: true });
+		await save(true, false);
+		expect(mock.pushes.at(-1)).toEqual({ cdnEnabled: false });
+		expect(JSON.stringify(mock.pushes)).not.toContain(proxyUrl);
+	} finally {
+		fetcher.mockRestore();
 		onUnload();
 	}
 });

@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { applicationIcon, assetUrl, clearArtwork, loadArtwork } from "./artwork";
+import { applicationIcon, assetUrl, clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 
 afterEach(clearArtwork);
 
@@ -58,5 +58,61 @@ test("unmount discards late icon responses for detected games", async () => {
 		expect(applicationIcon(app)).toBeUndefined();
 	} finally {
 		request.mockRestore();
+	}
+});
+
+test("the shared artwork loader proxies Discord images and metadata, then releases blob URLs", async () => {
+	const activity = {
+		name: "Game", type: 0, created_at: 1, application_id: "123",
+		assets: { large_image: "key", small_image: "mp:external/image.png?size=64" }
+	};
+
+	const requests: string[] = [];
+	const direct = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Discord blocked"));
+	const revoke = spyOn(URL, "revokeObjectURL");
+
+	setArtworkProxy(async (path) => {
+		const resource = new URL(path, "https://test.local").searchParams.get("resource")!;
+
+		requests.push(resource);
+
+		if (resource.endsWith("/rpc"))
+			return Response.json({ icon: "0123456789abcdef0123456789abcdef" });
+
+		if (resource.endsWith("/assets"))
+			return Response.json([{ name: "key", id: "456" }]);
+
+		return new Response(new Blob(["image"], { type: "image/png" }));
+	});
+
+	try {
+		await loadArtwork(activity, () => {});
+
+		const done = Promise.withResolvers<void>();
+		let received = 0;
+
+		syncImages([[activity], [activity]], () => {
+			if (++received === 3)
+				done.resolve();
+		});
+		await done.promise;
+
+		expect(requests).toHaveLength(5);
+		expect(requests).toContain("cdn/app-assets/123/456.png");
+		expect(requests).toContain("media/external/image.png?size=64");
+		expect(requests).toContain("cdn/app-icons/123/0123456789abcdef0123456789abcdef.png");
+		expect(applicationIcon("123")).toStartWith("blob:");
+		expect(assetUrl("123", "key")).toStartWith("blob:");
+		expect(assetUrl("123", "https://example.com/image")).toBe("https://example.com/image");
+		expect(direct).not.toHaveBeenCalled();
+
+		syncImages([], () => {});
+		expect(revoke).toHaveBeenCalledTimes(3);
+		expect(applicationIcon("123")).toBeUndefined();
+		setArtworkProxy();
+		expect(assetUrl("123", "456")).toBe("https://cdn.discordapp.com/app-assets/123/456.png");
+	} finally {
+		direct.mockRestore();
+		revoke.mockRestore();
 	}
 });

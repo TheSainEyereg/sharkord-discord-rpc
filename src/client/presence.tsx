@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import type { TPresencePush, TSharkord } from "../contract";
 import { ActivityCard, ActivityHint, ActivityIcon } from "./activity-card";
 import { shortLabel, snapshot, updatePresence } from "./display";
-import { clearArtwork, loadArtwork } from "./artwork";
+import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 import styles from "./presence.css" with { type: "text" };
 
 type Slot = { userId: number; kind: "short" | "voice" | "badge" | "profile" | "hint" };
@@ -100,56 +100,103 @@ function content({ userId, kind }: Slot, ownUserId?: number) {
 	);
 }
 
+type PresenceResponse = { users: TPresencePush[]; cdnEnabled?: boolean };
+
+let cdnEnabled: boolean | undefined;
+
+let request: {
+	controller: AbortController;
+	changedUsers: Set<number>;
+	proxyChanged: boolean;
+} | undefined;
+
+function fetchRoute(path: string, init: RequestInit) {
+	return actions.fetchPluginRoute("sharkord-rpc", path, init);
+}
+
 function renderPresence() {
+	syncImages(snapshot.values(), () =>
+		redraw?.());
 	redraw?.();
 }
 
-function receive(push: TPresencePush) {
-	updatePresence(push);
-
-	for (const activity of snapshot.get(push.userId) ?? [])
+function loadUserArtwork(userId: number) {
+	for (const activity of snapshot.get(userId) ?? [])
 		void loadArtwork(activity, renderPresence);
 }
 
-let request: AbortController | undefined;
-const changed = new Set<number>();
+function configureArtwork(enabled: boolean) {
+	cdnEnabled = enabled;
+	setArtworkProxy(enabled ? fetchRoute : undefined);
+}
+
+function reloadArtwork() {
+	for (const id of snapshot.keys())
+		loadUserArtwork(id);
+
+	renderPresence();
+}
+
+function receive(push: TSharkord["push"]) {
+	if ("cdnEnabled" in push) {
+		if (request)
+			request.proxyChanged = true;
+
+		configureArtwork(push.cdnEnabled);
+		reloadArtwork();
+
+		return;
+	}
+
+	request?.changedUsers.add(push.userId);
+	updatePresence(push);
+
+	// Wait for the initial proxy setting before contacting Discord.
+	if (request && cdnEnabled === undefined)
+		return;
+
+	loadUserArtwork(push.userId);
+	renderPresence();
+}
 
 async function refresh() {
-	request?.abort();
-	request = new AbortController();
+	request?.controller.abort();
 
-	const { signal } = request;
+	const controller = new AbortController();
+	const { signal } = controller;
+	const changedUsers = new Set<number>();
 
-	changed.clear();
+	request = { controller, changedUsers, proxyChanged: false };
 
 	try {
-		const response = await actions.fetchPluginRoute("sharkord-rpc", "/presence", { signal });
+		const response = await fetchRoute("/presence", { signal });
 
 		if (!response.ok)
 			throw new Error(`Presence request failed (${response.status})`);
 
-		const { users }: { users: TPresencePush[] } = await response.json();
+		const { users, cdnEnabled: enabled = false }: PresenceResponse = await response.json();
 
 		if (signal.aborted)
 			return;
 
 		// Pushes received during the fetch take precedence, including clears.
+		if (!request.proxyChanged && cdnEnabled !== enabled)
+			configureArtwork(enabled);
+
 		for (const id of snapshot.keys())
-			if (!changed.has(id))
+			if (!changedUsers.has(id))
 				snapshot.delete(id);
 
 		for (const user of users)
-			if (!changed.has(user.userId))
-				receive(user);
-
-		redraw?.();
+			if (!changedUsers.has(user.userId))
+				updatePresence(user);
 	} catch (error) {
 		if (!signal.aborted)
 			console.warn("Could not load Sharkord presence", error);
 	} finally {
 		if (!signal.aborted) {
 			request = undefined;
-			changed.clear();
+			reloadArtwork();
 		}
 	}
 }
@@ -161,13 +208,7 @@ export function Background() {
 	const [, renderSlots] = useReducer((revision: number) =>
 		revision + 1, 0);
 
-	usePush<TSharkord>((push) => {
-		if (request)
-			changed.add(push.userId);
-
-		receive(push);
-		redraw?.();
-	});
+	usePush<TSharkord>(receive);
 	useClientEvent("connection:restored", refresh);
 
 	useEffect(() => {
@@ -177,10 +218,10 @@ export function Background() {
 
 		return () => {
 			redraw = undefined;
-			request?.abort();
+			request?.controller.abort();
 			request = undefined;
-			changed.clear();
 			snapshot.clear();
+			cdnEnabled = undefined;
 			clearArtwork();
 		};
 	}, [renderSlots]);

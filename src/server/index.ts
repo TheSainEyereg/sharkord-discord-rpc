@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { activitySummary, parsePresenceUpdate, withoutSecrets } from "../activity";
-import type { TActivity, TDiscordApiSettings, TPresencePush, TSharkord, TUserData } from "../contract";
+import type { TActivity, TDiscordApiSettings, TSharkord, TUserData } from "../contract";
 import {
 	STORAGE_KEY,
 	allowRequest,
@@ -13,6 +13,7 @@ import {
 	redactProxy,
 	settingsError
 } from "./discord-api";
+import { serveArtwork, stopArtwork } from "./artwork";
 import { bearerToken, readBody, sendJson } from "./http";
 
 const HEARTBEAT_MS = 45_000;
@@ -75,7 +76,7 @@ export type TPluginCtx = {
 		}): () => void;
 	};
 	push: {
-		toAll(data: TPresencePush): void;
+		toAll(data: TSharkord["push"]): void;
 	};
 };
 
@@ -223,7 +224,7 @@ const handlePresence = (
 			activities: publicActivities(userId, viewerId, live.activities)
 		}));
 
-	sendJson(res, 200, { users });
+	sendJson(res, 200, discordApi.cdnEnabled ? { users, cdnEnabled: true } : { users });
 };
 
 const loadDiscordApi = async (ctx: TPluginCtx) => {
@@ -388,9 +389,16 @@ async function onLoad(ctx: TPluginCtx) {
 				throw new Error(error);
 			}
 
+			await ctx.storage.set(STORAGE_KEY, next);
+
+			const previouslyEnabled = discordApi.cdnEnabled;
+
 			discordApi = next;
 
-			await ctx.storage.set(STORAGE_KEY, next);
+			if (previouslyEnabled || next.cdnEnabled) {
+				stopArtwork();
+				ctx.push.toAll({ cdnEnabled: next.cdnEnabled });
+			}
 
 			return next;
 		}
@@ -418,6 +426,8 @@ async function onLoad(ctx: TPluginCtx) {
 		handlePing(req, res));
 	ctx.http.get("/presence", (req, res, routeCtx) =>
 		handlePresence(req, res, routeCtx), { auth: true });
+	ctx.http.get("/discord/artwork", (req, res, routeCtx) =>
+		serveArtwork(req.url, res, routeCtx.userId, discordApi), { auth: true });
 	ctx.http.get("/discord/application/*", (req, res) =>
 		handleDiscordApplication(ctx, req, res));
 	ctx.http.get("/discord/detectable", (req, res) =>
@@ -440,6 +450,7 @@ function onUnload() {
 	presence.clear();
 	discordApi = parseSettings(undefined);
 	clearRateLimit();
+	stopArtwork();
 }
 
 export {

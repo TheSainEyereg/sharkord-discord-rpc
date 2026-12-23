@@ -63,6 +63,8 @@ type TDiscordApiSettings = {
 	rateLimit: number;
 	useProxy: boolean;
 	proxyUrl: string;
+	cdnEnabled: boolean;
+	cdnUseProxy: boolean;
 };
 
 type TPresencePush = {
@@ -79,7 +81,7 @@ type TSharkord = {
 		checkDiscordApi: { payload: Record<string, never>; response: { ok: boolean } };
 	};
 	userData: TUserData;
-	push: TPresencePush;
+	push: TPresencePush | { cdnEnabled: boolean };
 };
 
 export type {

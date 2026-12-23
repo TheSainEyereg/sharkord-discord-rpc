@@ -10,7 +10,7 @@ const pending = new Map<string, AbortController>();
 const expires = new Map<string, number>();
 const validId = /^\d{1,32}$/;
 
-export function assetUrl(app?: string, image?: string) {
+function originalUrl(app?: string, image?: string) {
 	if (!image)
 		return;
 
@@ -29,44 +29,120 @@ export function assetUrl(app?: string, image?: string) {
 		return `https://cdn.discordapp.com/app-assets/${app}/${id}.png`;
 }
 
-export function applicationIcon(app?: string) {
-	return app ? cache.get(app)?.icon : undefined;
+type ProxyFetch = (path: string, init: RequestInit) => Promise<Response>;
+
+let proxyFetch: ProxyFetch | undefined;
+const blobs = new Map<string, string>();
+
+export function setArtworkProxy(fetchRoute?: ProxyFetch) {
+	clearArtwork();
+	proxyFetch = fetchRoute;
 }
 
-async function lookup(path: string, apply: (data: unknown) => void, redraw: () => void) {
-	if (pending.has(path) || (expires.get(path) ?? 0) > Date.now())
+function imageResource(url?: string) {
+	if (!url || !proxyFetch)
+		return;
+
+	const match = /^https:\/\/(cdn\.discordapp\.com|media\.discordapp\.net)\/(.+)$/i.exec(url);
+
+	if (match)
+		return `${match[1].toLowerCase().startsWith("cdn.") ? "cdn" : "media"}/${match[2]}`;
+}
+
+function displayUrl(url?: string) {
+	const resource = imageResource(url);
+
+	return resource ? blobs.get(resource) : url;
+}
+
+export function assetUrl(app?: string, image?: string) {
+	return displayUrl(originalUrl(app, image));
+}
+
+export function applicationIcon(app?: string) {
+	return app ? displayUrl(cache.get(app)?.icon) : undefined;
+}
+
+async function lookup(resource: string, apply: (data: unknown) => void, redraw: () => void) {
+	if (pending.has(resource) || (expires.get(resource) ?? 0) > Date.now())
 		return;
 
 	const controller = new AbortController();
 	const { signal } = controller;
 
-	pending.set(path, controller);
+	pending.set(resource, controller);
 
 	try {
-		const response = await fetch(`https://discord.com/api/v10/${path}`, {
-			credentials: "omit",
+		const init: RequestInit = {
 			referrerPolicy: "no-referrer",
-			signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
-		});
+			signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])
+		};
+
+		const response = proxyFetch
+			? await proxyFetch(`/discord/artwork?resource=${encodeURIComponent(resource)}`, init)
+			: await fetch(`https://discord.com/api/v10/${resource.slice(4)}`, { ...init, credentials: "omit" });
 
 		if (!response.ok)
-			throw new Error(String(response.status));
+			throw new Error(`Artwork request failed (${response.status})`);
 
-		const data: unknown = await response.json();
+		const data: unknown = resource.startsWith("api/") ? await response.json() : await response.blob();
 
 		if (!signal.aborted) {
 			apply(data);
-			expires.set(path, Date.now() + 3600000);
+			expires.set(resource, Date.now() + 3600000);
 			redraw();
 		}
 	} catch {
-		// Keep the type icon when Discord is unavailable. Retry on a later update.
 		if (!signal.aborted)
-			expires.set(path, Date.now() + 60000);
+			expires.set(resource, Date.now() + 60000);
 	} finally {
 		if (!signal.aborted)
-			pending.delete(path);
+			pending.delete(resource);
 	}
+}
+
+// Authenticated plugin routes need Sharkord's request header, which <img> cannot set.
+export function syncImages(users: Iterable<PublicActivity[]>, redraw: () => void) {
+	if (!proxyFetch)
+		return;
+
+	const active = new Set<string>();
+
+	for (const activities of users)
+		for (const { application_id: app, assets } of activities) {
+			const urls = [
+				app && cache.get(app)?.icon,
+				originalUrl(app, assets?.large_image),
+				originalUrl(app, assets?.small_image)
+			];
+
+			for (const url of urls) {
+				const resource = imageResource(url);
+
+				if (resource)
+					active.add(resource);
+			}
+		}
+
+	for (const [resource, url] of blobs)
+		if (!active.has(resource)) {
+			URL.revokeObjectURL(url);
+			blobs.delete(resource);
+			expires.delete(resource);
+		}
+
+	for (const [resource, controller] of pending)
+		if (!resource.startsWith("api/") && !active.has(resource)) {
+			controller.abort();
+			pending.delete(resource);
+		}
+
+	for (const resource of active)
+		if (!blobs.has(resource))
+			void lookup(resource, (data) => {
+				if (data instanceof Blob)
+					blobs.set(resource, URL.createObjectURL(data));
+			}, redraw);
 }
 
 export async function loadArtwork(activity: PublicActivity, redraw: () => void) {
@@ -79,7 +155,7 @@ export async function loadArtwork(activity: PublicActivity, redraw: () => void) 
 
 	cache.set(app, art);
 
-	const application = lookup(`applications/${app}/rpc`, (data) => {
+	const application = lookup(`api/applications/${app}/rpc`, (data) => {
 		const icon = (data as { icon?: string })?.icon;
 
 		if (icon && /^[a-f0-9]{32}$/i.test(icon))
@@ -92,7 +168,7 @@ export async function loadArtwork(activity: PublicActivity, redraw: () => void) 
 	if (!needsKeys)
 		return application;
 
-	const images = lookup(`oauth2/applications/${app}/assets`, (data) => {
+	const images = lookup(`api/oauth2/applications/${app}/assets`, (data) => {
 		if (!Array.isArray(data))
 			return;
 
@@ -110,6 +186,11 @@ export function clearArtwork() {
 	for (const controller of pending.values())
 		controller.abort();
 
+	for (const url of blobs.values())
+		URL.revokeObjectURL(url);
+
+	proxyFetch = undefined;
+	blobs.clear();
 	pending.clear();
 	cache.clear();
 	expires.clear();
