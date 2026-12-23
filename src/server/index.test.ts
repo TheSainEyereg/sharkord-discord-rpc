@@ -17,6 +17,7 @@ const mockCtx = () => {
 	const storage = new Map<string, unknown>();
 	const errors: string[] = [];
 	const pushes: unknown[] = [];
+	const privatePushes: { userId: number; data: unknown }[] = [];
 	let enabled = false;
 
 	const ctx = {
@@ -100,6 +101,9 @@ const mockCtx = () => {
 			}
 		},
 		push: {
+			toUser(userId: number, data: unknown) {
+				privatePushes.push({ userId, data });
+			},
 			toAll(data: unknown) {
 				pushes.push(data);
 			}
@@ -115,6 +119,7 @@ const mockCtx = () => {
 		store,
 		storage,
 		pushes,
+		privatePushes,
 		enabled: () =>
 			enabled
 	};
@@ -136,18 +141,24 @@ const mockRes = () => {
 	let status = 0;
 	let payload = "";
 	const events = new EventEmitter();
+	let cacheControl = "";
 
 	return {
 		res: {
 			once: events.once.bind(events),
 			off: events.off.bind(events),
-			writeHead(code: number) {
+			writeHead(code: number, headers: Record<string, string>) {
+				cacheControl = headers["Cache-Control"];
 				status = code;
 			},
 			end(data: string) {
 				payload = data;
 			}
 		} as ServerResponse,
+		close: () =>
+			events.emit("close"),
+		cacheControl: () =>
+			cacheControl,
 		status: () =>
 			status,
 		json: () =>
@@ -202,6 +213,7 @@ test("POST /activity stores a gateway update and logs who sent it", async () => 
 	);
 
 	expect(reply.status()).toBe(200);
+	expect(reply.cacheControl()).toBe("no-store");
 	expect(presence.get(7)?.activities[0]?.name).toBe("Rocket League");
 	expect(mock.logs.some((line) =>
 		line.includes("Ada (7)") && line.includes("Rocket League"))).toBe(true);
@@ -482,6 +494,110 @@ test("authenticated artwork works independently of helper API access and can reu
 		expect(JSON.stringify(mock.pushes)).not.toContain(proxyUrl);
 	} finally {
 		fetcher.mockRestore();
+		onUnload();
+	}
+});
+
+test("join events go only to the caller's subscribed helper and stop after acknowledgement", async () => {
+	const mock = mockCtx();
+
+	await onLoad(mock.ctx as TPluginCtx);
+	tokens.set("game", 8);
+	tokens.set("other", 9);
+
+	const game = { application_id: "123", name: "Game", type: 0, created_at: 37, secrets: { join: "private", spectate: "watch" } };
+
+	presence.set(8, { activities: [game], seenAt: Date.now() });
+	presence.set(7, { activities: [], seenAt: Date.now() });
+	tokens.set("caller", 7);
+
+	const action = mock.actions.get("enterActivity")!;
+	const input = { userId: 8, applicationId: "123", createdAt: 37, action: "join" };
+
+	const poll = async (token: string, event: string, ack?: string) => {
+		const response = mockRes();
+		const subscriptions = [{ applicationId: "123", event }];
+
+		await mock.routes.get("POST /events")!(mockReq(token, JSON.stringify({ subscriptions, ack })), response.res, {});
+
+		return response;
+	};
+
+	try {
+		const own = mockRes();
+		const viewer = mockRes();
+
+		await mock.routes.get("GET /presence")!(mockReq(undefined, ""), own.res, { userId: 8 });
+		await mock.routes.get("GET /presence")!(mockReq(undefined, ""), viewer.res, { userId: 7 });
+		expect(own.cacheControl()).toBe("no-store");
+		expect(viewer.cacheControl()).toBe("no-store");
+		expect(JSON.stringify(own.json())).toContain("sessionActions");
+		expect(JSON.stringify(viewer.json())).not.toContain("private");
+		expect(await action({ userId: 7 }, { ...input, userId: 7 })).toEqual({ status: "unavailable" });
+		expect(await action({ userId: 7 }, { ...input, action: "match" })).toEqual({ status: "unavailable" });
+		expect(await action({ userId: 7 }, { ...input, createdAt: 36 })).toEqual({ status: "unavailable" });
+
+		const invalid = await poll("bad", "ACTIVITY_JOIN");
+		const other = await poll("other", "ACTIVITY_JOIN");
+		const wrongEvent = await poll("caller", "ACTIVITY_SPECTATE");
+
+		expect(invalid.status()).toBe(401);
+		expect(await action({ userId: 7 }, input)).toEqual({ status: "queued" });
+		expect(other.status()).toBe(0);
+		expect(wrongEvent.json()).toEqual({ event: null });
+		expect(wrongEvent.cacheControl()).toBe("no-store");
+		expect(await action({ userId: 7 }, input)).toEqual({ status: "busy" });
+
+		expect((await poll("other", "ACTIVITY_JOIN")).status()).toBe(409);
+		other.close();
+
+		const first = await poll("caller", "ACTIVITY_JOIN");
+		const retry = await poll("caller", "ACTIVITY_JOIN");
+		const { event } = first.json() as { event: { data: unknown; receipt: string } };
+
+		expect(first.cacheControl()).toBe("no-store");
+		expect(event.data).toEqual({ secret: "private" });
+		expect(retry.json()).toEqual(first.json());
+
+		const next = await poll("caller", "ACTIVITY_SPECTATE", event.receipt);
+
+		expect(next.status()).toBe(0);
+		expect(await action({ userId: 7 }, { ...input, action: "spectate" })).toEqual({ status: "queued" });
+		expect(next.json()).toMatchObject({ event: { event: "ACTIVITY_SPECTATE", data: { secret: "watch" } } });
+		expect(JSON.stringify(mock.privatePushes)).not.toContain("private");
+		expect(JSON.stringify(mock.privatePushes)).not.toContain("watch");
+	} finally {
+		onUnload();
+	}
+});
+
+test("reconnecting restores CDN settings and only the viewer's game requests", async () => {
+	const mock = mockCtx();
+
+	await onLoad(mock.ctx as TPluginCtx);
+
+	try {
+		const activity = { application_id: "123", name: "Game", type: 0, created_at: 37, secrets: { join: "private" } };
+
+		presence.set(8, { activities: [activity], seenAt: Date.now() });
+		presence.set(7, { activities: [], seenAt: Date.now() });
+		await mock.actions.get("saveDiscordApiSettings")!({ userId: 7 }, { enabled: false, cdnEnabled: true });
+		await mock.actions.get("enterActivity")!({ userId: 7 }, {
+			userId: 8, applicationId: "123", createdAt: 37, action: "ask"
+		});
+
+		const host = mockRes();
+		const viewer = mockRes();
+
+		await mock.routes.get("GET /presence")!(mockReq(undefined, ""), host.res, { userId: 8 });
+		await mock.routes.get("GET /presence")!(mockReq(undefined, ""), viewer.res, { userId: 9 });
+
+		expect(host.json()).toMatchObject({ cdnEnabled: true, sessions: [{ action: "ask", from: "Ada" }] });
+		expect(viewer.json()).toMatchObject({ cdnEnabled: true });
+		expect(viewer.json()).not.toHaveProperty("sessions");
+		expect(JSON.stringify(viewer.json())).not.toContain("private");
+		expect(mock.pushes).toEqual([{ cdnEnabled: true }]);
+	} finally {
 		onUnload();
 	}
 });

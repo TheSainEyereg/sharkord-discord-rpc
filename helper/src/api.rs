@@ -60,6 +60,32 @@ impl Api {
         })
     }
 
+    pub fn server_count(&self) -> usize {
+        self.targets.len()
+    }
+
+    pub fn session_request(
+        &self,
+        server: usize,
+        route: &str,
+        body: Value,
+    ) -> Result<Value, String> {
+        let target = &self.targets[server];
+        let mut response = self
+            .agent
+            .post(format!("{}/plugins/sharkord-rpc/{route}", target.server))
+            .header("Authorization", &format!("Bearer {}", target.token))
+            .send_json(&body)
+            .map_err(|error| error.to_string())?;
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024)
+            .read_to_vec()
+            .map_err(|error| error.to_string())?;
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    }
+
     pub fn ping(&self) -> Result<(), String> {
         self.fan_out(|target| self.post(&target.ping_url, &target.token, json!({})))
     }

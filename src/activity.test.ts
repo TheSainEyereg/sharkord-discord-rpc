@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseActivity, parsePresenceUpdate } from "./activity";
+import { parseActivity, parsePresenceUpdate, sessionActions } from "./activity";
 
 test("parses a gateway-shaped activity and converts second timestamps", () => {
 	const activity = parseActivity({
@@ -38,4 +38,17 @@ test("keeps several gateway activities from one update", () => {
 	expect(activities).toHaveLength(2);
 	expect(activities?.[1]?.name).toBe("Spotify");
 	expect(activities?.[1]?.type).toBe(2);
+});
+
+test("available session actions require game secrets and respect party capacity", () => {
+	const game = { name: "Game", type: 0, created_at: 1, application_id: "123" };
+	const secrets = { join: "j", spectate: "s" };
+
+	expect(sessionActions(game)).toEqual([]);
+	expect(sessionActions({ ...game, secrets: { match: "m" } })).toEqual([]);
+	expect(sessionActions({ ...game, secrets, application_id: "0" })).toEqual([]);
+	expect(sessionActions({ ...game, secrets })).toEqual(["join", "ask", "spectate"]);
+	expect(sessionActions({ ...game, secrets, party: { privacy: 0 } })).toEqual(["ask", "spectate"]);
+	expect(sessionActions({ ...game, secrets, party: { size: [2, 2] } })).toEqual(["spectate"]);
+	expect(parseActivity({ ...game, sessionActions: ["join"] })?.sessionActions).toBeUndefined();
 });

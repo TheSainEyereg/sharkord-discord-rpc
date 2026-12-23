@@ -4,7 +4,8 @@ import type {
 	TActivityButton,
 	TActivityParty,
 	TActivitySecrets,
-	TActivityTimestamps
+	TActivityTimestamps,
+	TSessionAction
 } from "./contract";
 
 const ACTIVITY_TYPES = new Set([0, 2, 3, 5]);
@@ -91,10 +92,10 @@ const parseParty = (value: unknown): TActivityParty | undefined => {
 			pair = [current, max];
 	}
 
-	if (!id && !pair)
+	if (!id && !pair && record.privacy !== 0)
 		return undefined;
 
-	return { id, size: pair };
+	return { id, size: pair, privacy: record.privacy === 0 || record.privacy === 1 ? record.privacy : undefined };
 };
 
 const parseAssets = (value: unknown): TActivityAssets | undefined => {
@@ -253,6 +254,28 @@ const activitySummary = (activities: TActivity[]): string => {
 	}).join("; ");
 };
 
+const sessionActions = (activity: TActivity): TSessionAction[] => {
+	const { application_id: app, party, secrets } = activity;
+	const actions: TSessionAction[] = [];
+
+	if (!app || !/^[1-9]\d{0,31}$/.test(app))
+		return actions;
+
+	const size = party?.size;
+
+	if (secrets?.join && (!size || size[0] < size[1])) {
+		if (party?.privacy !== 0)
+			actions.push("join");
+
+		actions.push("ask");
+	}
+
+	if (secrets?.spectate)
+		actions.push("spectate");
+
+	return actions;
+};
+
 const withoutSecrets = (activity: TActivity): TActivity => {
 	const copy = { ...activity };
 
@@ -265,5 +288,6 @@ export {
 	activitySummary,
 	parseActivity,
 	parsePresenceUpdate,
+	sessionActions,
 	withoutSecrets
 };
