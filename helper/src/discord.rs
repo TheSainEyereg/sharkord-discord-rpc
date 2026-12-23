@@ -44,19 +44,21 @@ impl Discord {
                 Some(name)
             }
             Err(error) => {
-                eprintln!("discord application lookup failed: {error}");
+                crate::log::verbose(format!("discord application lookup failed: {error}"));
                 match self.api.application_rpc(client_id) {
                     Ok(body) => {
                         if let Some(name) = name_from_rpc(&body) {
                             self.store(client_id, name.clone());
                             Some(name)
                         } else {
-                            eprintln!("server application lookup returned no name");
+                            crate::log::verbose("server application lookup returned no name");
                             None
                         }
                     }
                     Err(server_error) => {
-                        eprintln!("server application lookup failed: {server_error}");
+                        crate::log::verbose(format!(
+                            "server application lookup failed: {server_error}"
+                        ));
                         None
                     }
                 }
@@ -95,7 +97,7 @@ impl Discord {
             1024 * 1024,
         )
         .unwrap_or_else(|error| {
-            eprintln!("detectable exclusions unavailable: {error}");
+            crate::log::verbose(format!("detectable exclusions unavailable: {error}"));
             serde_json::json!({ "executables": [], "patterns": [] })
         });
 
@@ -106,7 +108,7 @@ impl Discord {
         match self.fetch_detectable() {
             Ok(db) => Ok(db),
             Err(error) => {
-                eprintln!("discord detectable lookup failed: {error}");
+                crate::log::verbose(format!("discord detectable lookup failed: {error}"));
                 let (apps, exclusions) = self.api.detectable()?;
                 detectable::parse_download(&apps, &exclusions)
             }

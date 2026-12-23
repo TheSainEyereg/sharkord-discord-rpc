@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -10,7 +11,7 @@ use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::GenericFilePath;
 #[cfg(windows)]
 use interprocess::local_socket::GenericNamespaced;
-use interprocess::local_socket::{ListenerOptions, Stream};
+use interprocess::local_socket::{ListenerNonblockingMode, ListenerOptions, Stream};
 use serde_json::{json, Value};
 
 use crate::activity::rpc_to_gateway;
@@ -18,15 +19,19 @@ use crate::api::Api;
 use crate::detect;
 use crate::discord::Discord;
 use crate::frame::{read_frame, write_frame, OP_CLOSE, OP_FRAME, OP_HANDSHAKE, OP_PING, OP_PONG};
+use crate::relay::Session;
+
+#[cfg(all(test, unix))]
+static TEST_IPC_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
 // Serialize each complete frame while the same stream blocks on reads.
-struct Writer {
-    stream: Stream,
-    lock: Mutex<()>,
+pub(crate) struct Writer {
+    pub(crate) stream: Stream,
+    pub(crate) lock: Mutex<()>,
 }
 
 impl Writer {
-    fn send(&self, opcode: u32, payload: &[u8]) -> io::Result<()> {
+    pub(crate) fn send(&self, opcode: u32, payload: &[u8]) -> io::Result<()> {
         let _guard = self.lock.lock().unwrap();
         write_frame(&mut &self.stream, opcode, payload)
     }
@@ -87,7 +92,14 @@ fn sync_presence(
 }
 
 pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
-    let listener = bind_first()?;
+    let (mut listener, mut slot) = bind_first()?;
+    if slot != 0 {
+        eprintln!(
+            "Helper bound discord-ipc-{slot}, not discord-ipc-0. Games connect to the first slot, so this helper may miss IPC. Restart the other Discord clients. The helper will take discord-ipc-0 when that slot is free."
+        );
+    }
+    listener.set_nonblocking(ListenerNonblockingMode::Accept)?;
+    let own_slot = Arc::new(AtomicU8::new(slot));
     let live = Arc::new(Mutex::new(Live::default()));
     let next_id = Arc::new(Mutex::new(1u64));
 
@@ -109,15 +121,24 @@ pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
 
     detect::start(discord.clone(), Arc::clone(&live));
 
-    eprintln!("listening for Discord RPC");
+    crate::log::verbose("listening for Discord RPC");
 
-    for incoming in listener.incoming() {
-        match incoming {
+    loop {
+        if let Some(first) = take_first_slot(slot) {
+            first.set_nonblocking(ListenerNonblockingMode::Accept)?;
+            listener = first;
+            slot = 0;
+            own_slot.store(0, Ordering::Relaxed);
+            crate::log::verbose("bound discord-ipc-0");
+        }
+
+        match listener.accept() {
             Ok(stream) => {
                 let api = api.clone();
                 let discord = discord.clone();
                 let live = Arc::clone(&live);
                 let next_id = Arc::clone(&next_id);
+                let own_slot = Arc::clone(&own_slot);
                 thread::spawn(move || {
                     let id = {
                         let mut counter = next_id.lock().unwrap();
@@ -125,17 +146,20 @@ pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
                         *counter += 1;
                         id
                     };
-                    if let Err(error) = handle_client(stream, api, discord, live.clone(), id) {
-                        eprintln!("rpc client ended: {error}");
+                    if let Err(error) =
+                        handle_client(stream, api, discord, live.clone(), id, own_slot)
+                    {
+                        crate::log::verbose(format!("rpc client ended: {error}"));
                     }
                     clear_if_owner(&live, id);
                 });
             }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(100));
+            }
             Err(error) => eprintln!("accept failed: {error}"),
         }
     }
-
-    Ok(())
 }
 
 fn handle_client(
@@ -144,6 +168,7 @@ fn handle_client(
     discord: Discord,
     live: Arc<Mutex<Live>>,
     id: u64,
+    own_slot: Arc<AtomicU8>,
 ) -> io::Result<()> {
     let (opcode, payload) = read_frame(&mut stream)?;
     if opcode != OP_HANDSHAKE {
@@ -175,6 +200,7 @@ fn handle_client(
             offers: Vec::new(),
         },
     );
+    let relay = Session::start(payload.clone(), writer.clone(), own_slot);
     send_json(
         &writer,
         OP_FRAME,
@@ -207,12 +233,17 @@ fn handle_client(
         };
 
         match opcode {
-            OP_PING => writer.send(OP_PONG, &payload)?,
-            OP_PONG => {}
+            OP_PING => {
+                relay.forward(OP_PING, &payload);
+                writer.send(OP_PONG, &payload)?;
+            }
+            OP_PONG => relay.forward(OP_PONG, &payload),
             OP_CLOSE => break,
             OP_FRAME => {
                 let message: Value = serde_json::from_slice(&payload)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                relay.remember(&message, &payload);
+                relay.forward(OP_FRAME, &payload);
                 handle_command(&writer, &api, &discord, &live, id, &client_id, message)?;
             }
             other => {
@@ -419,20 +450,28 @@ fn clear_if_owner(live: &Mutex<Live>, id: u64) {
     }
 }
 
-fn bind_first() -> io::Result<interprocess::local_socket::Listener> {
+fn bind_first() -> io::Result<(interprocess::local_socket::Listener, u8)> {
     let mut last_error = io::Error::new(io::ErrorKind::AddrInUse, "no free discord-ipc slot");
 
     for index in 0..10 {
         match bind_slot(index) {
             Ok(listener) => {
-                eprintln!("bound discord-ipc-{index}");
-                return Ok(listener);
+                crate::log::verbose(format!("bound discord-ipc-{index}"));
+                return Ok((listener, index));
             }
             Err(error) => last_error = error,
         }
     }
 
     Err(last_error)
+}
+
+fn take_first_slot(current: u8) -> Option<interprocess::local_socket::Listener> {
+    if current == 0 {
+        return None;
+    }
+
+    bind_slot(0).ok()
 }
 
 fn bind_slot(index: u8) -> io::Result<interprocess::local_socket::Listener> {
@@ -451,8 +490,28 @@ fn bind_slot(index: u8) -> io::Result<interprocess::local_socket::Listener> {
     }
 }
 
+pub(crate) fn connect_slot(index: u8) -> io::Result<Stream> {
+    #[cfg(unix)]
+    {
+        let path = unix_dir().join(format!("discord-ipc-{index}"));
+        let name = path.to_fs_name::<GenericFilePath>()?;
+        Stream::connect(name)
+    }
+    #[cfg(windows)]
+    {
+        let name = format!("discord-ipc-{index}");
+        let name = name.to_ns_name::<GenericNamespaced>()?;
+        Stream::connect(name)
+    }
+}
+
 #[cfg(unix)]
 fn unix_dir() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_IPC_DIR.lock().unwrap().clone() {
+        return dir;
+    }
+
     for key in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
         if let Ok(value) = std::env::var(key) {
             if !value.is_empty() {
@@ -753,5 +812,102 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["name"], "Casualties Unknown");
         assert_eq!(list[0]["details"], "Preparing for an expedition");
+    }
+
+    #[cfg(unix)]
+    fn with_ipc_dir(test: impl FnOnce()) {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _guard = LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "sharkord-rpc-ipc-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        *TEST_IPC_DIR.lock().unwrap() = Some(dir.clone());
+        test();
+        *TEST_IPC_DIR.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn ready(username: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "cmd": "DISPATCH",
+            "evt": "READY",
+            "data": { "user": { "username": username } }
+        }))
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relays_set_activity_to_another_discord_socket() {
+        with_ipc_dir(|| {
+            let discord = bind_slot(1).unwrap();
+            let (seen, activity) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let mut stream = discord.accept().unwrap();
+                let (opcode, _) = read_frame(&mut stream).unwrap();
+                assert_eq!(opcode, OP_HANDSHAKE);
+                write_frame(&mut stream, OP_FRAME, &ready("discord")).unwrap();
+                loop {
+                    let (opcode, payload) = read_frame(&mut stream).unwrap();
+                    if opcode != OP_FRAME {
+                        continue;
+                    }
+                    let message: Value = serde_json::from_slice(&payload).unwrap();
+                    if message["cmd"] == "SET_ACTIVITY" {
+                        seen.send(message).unwrap();
+                        break;
+                    }
+                }
+            });
+
+            let helper = bind_slot(0).unwrap();
+            let live = Arc::new(Mutex::new(Live::default()));
+            let own_slot = Arc::new(AtomicU8::new(0));
+            thread::spawn(move || {
+                let stream = helper.accept().unwrap();
+                let api = Api::new(&[]);
+                let discord = Discord::new(api.clone());
+                handle_client(stream, api, discord, live, 1, own_slot).unwrap();
+            });
+
+            let mut game = connect_slot(0).unwrap();
+            write_frame(&mut game, OP_HANDSHAKE, br#"{"v":1,"client_id":"123"}"#).unwrap();
+            let (opcode, payload) = read_frame(&mut game).unwrap();
+            assert_eq!(opcode, OP_FRAME);
+            let hello: Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(hello["evt"], "READY");
+
+            let set = json!({
+                "cmd": "SET_ACTIVITY",
+                "nonce": "1",
+                "args": { "pid": 1, "activity": { "name": "Chess" } }
+            });
+            write_frame(&mut game, OP_FRAME, &serde_json::to_vec(&set).unwrap()).unwrap();
+            let (_, payload) = read_frame(&mut game).unwrap();
+            let reply: Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(reply["cmd"], "SET_ACTIVITY");
+
+            let relayed = activity
+                .recv_timeout(Duration::from_secs(3))
+                .expect("discord socket should receive SET_ACTIVITY");
+            assert_eq!(relayed["args"]["activity"]["name"], "Chess");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn takes_the_first_slot_after_it_is_released() {
+        with_ipc_dir(|| {
+            let first = bind_slot(0).unwrap();
+            let (_, slot) = bind_first().unwrap();
+            assert_eq!(slot, 1);
+            drop(first);
+            assert!(take_first_slot(slot).is_some());
+        });
     }
 }

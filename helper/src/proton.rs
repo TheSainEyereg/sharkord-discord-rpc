@@ -32,7 +32,7 @@ pub fn start(enabled: bool) {
         return;
     }
 
-    eprintln!("Proton/Wine injection is experimental and unstable.");
+    crate::log::verbose("Proton/Wine injection is experimental and unstable.");
 
     let bridge = match config::bridge_path() {
         Ok(path) if path.is_file() => path,
@@ -159,11 +159,11 @@ fn watch(bridge: PathBuf) -> Result<(), String> {
                     thread::sleep(Duration::from_millis(150));
                     match child.try_wait() {
                         Ok(Some(_)) => {
-                            eprintln!("Wine bridge exited for {}", prefix.path);
+                            crate::log::verbose(format!("Wine bridge exited for {}", prefix.path));
                             failed_at.insert(prefix.path.clone(), Instant::now());
                         }
                         _ => {
-                            eprintln!("started Wine bridge for {}", prefix.path);
+                            crate::log::verbose(format!("started Wine bridge for {}", prefix.path));
                             failed_at.remove(&prefix.path);
                             children.insert(prefix.path.clone(), Watch { child });
                         }
@@ -190,7 +190,7 @@ fn stop_our_bridge(prefix: &str, children: &mut HashMap<String, Watch>) {
 
     // wine reparents bridge.exe, so killing the Child handle is not enough.
     kill_our_bridge_processes(prefix);
-    eprintln!("stopped Wine bridge for {prefix}");
+    crate::log::verbose(format!("stopped Wine bridge for {prefix}"));
 }
 
 fn stop_orphaned_bridges(live: &HashSet<String>) {

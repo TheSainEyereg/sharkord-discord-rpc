@@ -7,8 +7,10 @@ mod detectable;
 mod discord;
 mod frame;
 mod ipc;
+mod log;
 #[cfg(target_os = "linux")]
 mod proton;
+mod relay;
 
 use crate::api::Api;
 use crate::config::Command;
@@ -55,7 +57,9 @@ fn run() -> Result<(), String> {
             upsert,
             bridge,
             clear_detectable_cache,
+            verbose,
         } => {
+            crate::log::set_verbose(verbose);
             let mut stored = config::load()?;
 
             if clear_detectable_cache {
@@ -78,9 +82,9 @@ fn run() -> Result<(), String> {
                 return Err(format!("no servers linked\n{}", config::usage()));
             }
 
-            eprintln!("sharkord-rpc-helper {}", env!("CARGO_PKG_VERSION"));
+            crate::log::verbose(format!("sharkord-rpc-helper {}", env!("CARGO_PKG_VERSION")));
             for link in &stored.servers {
-                eprintln!("{}", link.server);
+                crate::log::verbose(&link.server);
             }
 
             let api = Api::new(&stored.servers);

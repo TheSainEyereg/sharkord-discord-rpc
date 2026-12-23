@@ -29,7 +29,7 @@ fn watch(discord: Discord, live: Arc<Mutex<Live>>) {
                     next_fetch = std::time::Instant::now() + refresh_after;
                 }
                 Err(error) => {
-                    eprintln!("detectable list unavailable: {error}");
+                    crate::log::verbose(format!("detectable list unavailable: {error}"));
                     if db.is_none() {
                         publish(&live, &[], &mut started, &mut last_ids);
                     }
@@ -59,13 +59,13 @@ fn load_db(discord: &Discord, allow_cache: bool) -> Result<(DetectableDb, Durati
     match discord.fetch_detectable_or_server() {
         Ok(db) => {
             if let Err(error) = detectable::save_cache(&db) {
-                eprintln!("cannot save detectable cache: {error}");
+                crate::log::verbose(format!("cannot save detectable cache: {error}"));
             }
             Ok((db, Duration::from_secs(24 * 60 * 60)))
         }
         Err(error) => {
             if let Some((cached, _)) = detectable::load_cache() {
-                eprintln!("detectable refresh failed, using cache: {error}");
+                crate::log::verbose(format!("detectable refresh failed, using cache: {error}"));
                 Ok((cached, RETRY))
             } else {
                 Err(error)

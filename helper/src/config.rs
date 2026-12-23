@@ -37,6 +37,7 @@ pub enum Command {
         upsert: Option<ServerLink>,
         bridge: Option<bool>,
         clear_detectable_cache: bool,
+        verbose: bool,
     },
 }
 
@@ -82,6 +83,8 @@ pub fn usage() -> String {
      sharkord-rpc-helper --bridge\n\
      sharkord-rpc-helper --no-bridge\n\
      sharkord-rpc-helper --clear-detectable-cache\n\
+     sharkord-rpc-helper --verbose\n\
+     sharkord-rpc-helper -v\n\
      Or set SHARKORD_RPC_SERVER and SHARKORD_RPC_TOKEN."
         .to_string()
 }
@@ -110,6 +113,7 @@ fn parse(
     let mut force = false;
     let mut bridge = None;
     let mut clear_detectable_cache = false;
+    let mut verbose = false;
     let mut args = args.into_iter();
 
     while let Some(arg) = args.next() {
@@ -129,6 +133,7 @@ fn parse(
             "--download-bridge" => download = true,
             "--force" => force = true,
             "--clear-detectable-cache" => clear_detectable_cache = true,
+            "--verbose" | "-v" => verbose = true,
             "--bridge" => {
                 if bridge == Some(false) {
                     return Err(format!(
@@ -159,6 +164,7 @@ fn parse(
             || token.is_some()
             || bridge.is_some()
             || clear_detectable_cache
+            || verbose
         {
             return Err(format!(
                 "--download-bridge cannot be combined with other flags\n{}",
@@ -178,7 +184,8 @@ fn parse(
             || token.is_some()
             || remove.is_some()
             || bridge.is_some()
-            || clear_detectable_cache)
+            || clear_detectable_cache
+            || verbose)
     {
         return Err(format!(
             "--list cannot be combined with other flags\n{}",
@@ -187,7 +194,11 @@ fn parse(
     }
 
     if remove.is_some()
-        && (server.is_some() || token.is_some() || bridge.is_some() || clear_detectable_cache)
+        && (server.is_some()
+            || token.is_some()
+            || bridge.is_some()
+            || clear_detectable_cache
+            || verbose)
     {
         return Err(format!(
             "--remove cannot be combined with --server, --token, --bridge, or --no-bridge\n{}",
@@ -219,6 +230,7 @@ fn parse(
             upsert,
             bridge: Some(enabled),
             clear_detectable_cache,
+            verbose,
         });
     }
 
@@ -226,6 +238,7 @@ fn parse(
         upsert,
         bridge: None,
         clear_detectable_cache,
+        verbose,
     })
 }
 
@@ -375,10 +388,12 @@ mod tests {
                 upsert,
                 bridge,
                 clear_detectable_cache,
+                verbose,
             } => {
                 assert!(upsert.is_none());
                 assert!(bridge.is_none());
                 assert!(!clear_detectable_cache);
+                assert!(!verbose);
             }
             _ => panic!("expected start"),
         }
@@ -396,6 +411,7 @@ mod tests {
                 upsert: Some(link),
                 bridge: None,
                 clear_detectable_cache: false,
+                verbose: false,
             } => {
                 assert_eq!(link.server, "https://chat.example");
                 assert_eq!(link.token, "abc");
@@ -447,8 +463,27 @@ mod tests {
                 upsert: None,
                 bridge: None,
                 clear_detectable_cache: true,
+                verbose: false,
             } => {}
             _ => panic!("expected start after cache clear"),
+        }
+    }
+
+    #[test]
+    fn verbose_still_starts() {
+        match parse(args(&["--verbose"]), None).unwrap() {
+            Command::Start {
+                upsert: None,
+                bridge: None,
+                clear_detectable_cache: false,
+                verbose: true,
+            } => {}
+            _ => panic!("expected verbose start"),
+        }
+
+        match parse(args(&["-v"]), None).unwrap() {
+            Command::Start { verbose: true, .. } => {}
+            _ => panic!("expected short verbose start"),
         }
     }
 
