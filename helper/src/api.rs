@@ -8,7 +8,6 @@ use crate::config::ServerLink;
 #[derive(Clone)]
 struct Target {
     activity_url: String,
-    ping_url: String,
     application_url: String,
     detectable_url: String,
     token: String,
@@ -34,7 +33,6 @@ impl Api {
                 .iter()
                 .map(|link| Target {
                     activity_url: format!("{}/plugins/sharkord-rpc/activity", link.server),
-                    ping_url: format!("{}/plugins/sharkord-rpc/ping", link.server),
                     application_url: format!(
                         "{}/plugins/sharkord-rpc/discord/application",
                         link.server
@@ -50,14 +48,17 @@ impl Api {
         }
     }
 
-    pub fn post_activities(&self, activities: &[Value]) -> Result<(), String> {
-        self.fan_out(|target| {
-            self.post(
-                &target.activity_url,
-                &target.token,
-                json!({ "activities": activities }),
-            )
-        })
+    pub fn post_activities(&self, server: usize, activities: &[Value]) -> Result<(), String> {
+        let target = &self.targets[server];
+        self.agent
+            .post(&target.activity_url)
+            .config()
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build()
+            .header("Authorization", &format!("Bearer {}", target.token))
+            .send_json(json!({ "activities": activities }))
+            .map(|_| ())
+            .map_err(|error| format!("{}: {error}", target.server))
     }
 
     pub fn server_count(&self) -> usize {
@@ -84,10 +85,6 @@ impl Api {
             .read_to_vec()
             .map_err(|error| error.to_string())?;
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())
-    }
-
-    pub fn ping(&self) -> Result<(), String> {
-        self.fan_out(|target| self.post(&target.ping_url, &target.token, json!({})))
     }
 
     pub fn application_rpc(&self, client_id: &str) -> Result<Value, String> {
@@ -144,34 +141,5 @@ impl Api {
             .map_err(|error| error.to_string())?;
 
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())
-    }
-
-    fn fan_out(&self, send: impl Fn(&Target) -> Result<(), String>) -> Result<(), String> {
-        let mut errors = Vec::new();
-
-        for target in &self.targets {
-            if let Err(error) = send(target) {
-                errors.push(format!("{}: {error}", target.server));
-            }
-        }
-
-        if errors.len() == self.targets.len() {
-            return Err(errors.join("; "));
-        }
-
-        for error in errors {
-            eprintln!("{error}");
-        }
-
-        Ok(())
-    }
-
-    fn post(&self, url: &str, token: &str, body: Value) -> Result<(), String> {
-        self.agent
-            .post(url)
-            .header("Authorization", &format!("Bearer {token}"))
-            .send_json(&body)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
     }
 }

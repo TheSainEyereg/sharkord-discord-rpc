@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { activitySummary, parsePresenceUpdate, sessionActions, withoutSecrets } from "../activity";
 import type { TActivity, TDiscordApiSettings, TPublicPush, TPrivatePush, TSharkord, TUserData } from "../contract";
 import {
@@ -187,10 +188,16 @@ const handleActivity = async (
 		return;
 	}
 
+	const previous = presence.get(userId);
+
 	presence.set(userId, { activities, seenAt: Date.now() });
-	expireSessions(liveActivities, ctx.push.toUser);
-	await logPresence(ctx, userId, activities);
-	publish(ctx, userId, activities);
+
+	if (!isDeepStrictEqual(previous?.activities ?? [], activities)) {
+		expireSessions(liveActivities, ctx.push.toUser);
+		publish(ctx, userId, activities);
+		await logPresence(ctx, userId, activities);
+	}
+
 	sendJson(res, 200, { activities });
 };
 

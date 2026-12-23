@@ -4,19 +4,18 @@ use std::thread;
 use std::time::Duration;
 
 use crate::activity::detected_activity;
-use crate::api::Api;
 use crate::detectable::{self, DetectableDb, DetectedGame, ProcessInfo};
 use crate::discord::Discord;
-use crate::ipc::{self, Live};
+use crate::ipc::Live;
 
 const SCAN: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(60);
 
-pub fn start(api: Api, discord: Discord, live: Arc<Mutex<Live>>) {
-    thread::spawn(move || watch(api, discord, live));
+pub fn start(discord: Discord, live: Arc<Mutex<Live>>) {
+    thread::spawn(move || watch(discord, live));
 }
 
-fn watch(api: Api, discord: Discord, live: Arc<Mutex<Live>>) {
+fn watch(discord: Discord, live: Arc<Mutex<Live>>) {
     let mut db = None;
     let mut started: HashMap<String, i64> = HashMap::new();
     let mut last_ids = HashSet::new();
@@ -32,7 +31,7 @@ fn watch(api: Api, discord: Discord, live: Arc<Mutex<Live>>) {
                 Err(error) => {
                     eprintln!("detectable list unavailable: {error}");
                     if db.is_none() {
-                        clear_scanned(&api, &live, &mut started, &mut last_ids);
+                        publish(&live, &[], &mut started, &mut last_ids);
                     }
                     next_fetch = std::time::Instant::now() + RETRY;
                 }
@@ -41,7 +40,7 @@ fn watch(api: Api, discord: Discord, live: Arc<Mutex<Live>>) {
 
         if let Some(db) = db.as_ref() {
             let games = db.detect(&list_processes());
-            publish(&api, &live, &games, &mut started, &mut last_ids);
+            publish(&live, &games, &mut started, &mut last_ids);
         }
 
         thread::sleep(SCAN);
@@ -76,14 +75,17 @@ fn load_db(discord: &Discord, allow_cache: bool) -> Result<(DetectableDb, Durati
 }
 
 fn publish(
-    api: &Api,
     live: &Arc<Mutex<Live>>,
     games: &[DetectedGame],
     started: &mut HashMap<String, i64>,
     last_ids: &mut HashSet<String>,
 ) {
     let ids = detectable::detected_ids(games);
-    started.retain(|id, _| ids.contains(id));
+    if ids == *last_ids {
+        return;
+    }
+    *last_ids = ids;
+    started.retain(|id, _| last_ids.contains(id));
 
     let mut scanned = HashMap::new();
     for game in games {
@@ -94,42 +96,9 @@ fn publish(
         );
     }
 
-    let snapshot = {
-        let mut state = live.lock().unwrap_or_else(|error| error.into_inner());
-        let changed = ids != *last_ids;
-        state.scanned = scanned;
-        if !changed {
-            return;
-        }
-        ipc::activity_list(&state)
-    };
-
-    *last_ids = ids;
-    if let Err(error) = api.post_activities(&snapshot) {
-        eprintln!("detected activity post failed: {error}");
-    }
-}
-
-fn clear_scanned(
-    api: &Api,
-    live: &Arc<Mutex<Live>>,
-    started: &mut HashMap<String, i64>,
-    last_ids: &mut HashSet<String>,
-) {
-    if last_ids.is_empty() {
-        return;
-    }
-
-    started.clear();
-    last_ids.clear();
-    let snapshot = {
-        let mut state = live.lock().unwrap_or_else(|error| error.into_inner());
-        state.scanned.clear();
-        ipc::activity_list(&state)
-    };
-    if let Err(error) = api.post_activities(&snapshot) {
-        eprintln!("detected activity clear failed: {error}");
-    }
+    let mut state = live.lock().unwrap_or_else(|error| error.into_inner());
+    state.scanned = scanned;
+    state.changed();
 }
 
 fn activity_now() -> i64 {

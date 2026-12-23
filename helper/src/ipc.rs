@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -51,6 +52,38 @@ pub(crate) struct Live {
     clients: HashMap<u64, Client>,
     activities: HashMap<u64, Value>,
     pub scanned: HashMap<String, Value>,
+    publishers: Vec<SyncSender<()>>,
+}
+
+impl Live {
+    pub fn changed(&self) {
+        // One pending wake-up per server is enough. Each sender reads the latest state.
+        for publisher in &self.publishers {
+            let _ = publisher.try_send(());
+        }
+    }
+}
+
+fn sync_presence(
+    live: &Mutex<Live>,
+    updates: Receiver<()>,
+    heartbeat: Duration,
+    mut send: impl FnMut(&[Value]) -> Result<(), String>,
+) {
+    loop {
+        let snapshot = activity_list(&live.lock().unwrap());
+        // Always send the full snapshot, including clears, after a restart or missed update.
+        let delay = match send(&snapshot) {
+            Ok(()) => heartbeat,
+            Err(error) => {
+                eprintln!("activity post failed: {error}");
+                heartbeat.min(Duration::from_secs(5))
+            }
+        };
+        if let Err(RecvTimeoutError::Disconnected) = updates.recv_timeout(delay) {
+            return;
+        }
+    }
 }
 
 pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
@@ -58,23 +91,23 @@ pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
     let live = Arc::new(Mutex::new(Live::default()));
     let next_id = Arc::new(Mutex::new(1u64));
 
-    {
-        let api = api.clone();
-        thread::spawn(move || loop {
-            if let Err(error) = api.ping() {
-                eprintln!("ping failed: {error}");
-            }
-            thread::sleep(Duration::from_secs(15));
-        });
-    }
-
     for server in 0..api.server_count() {
+        let (publisher, updates) = sync_channel(1);
+        live.lock().unwrap().publishers.push(publisher);
+        let state = Arc::clone(&live);
+        let sender = api.clone();
+        thread::spawn(move || {
+            sync_presence(&state, updates, Duration::from_secs(15), |snapshot| {
+                sender.post_activities(server, snapshot)
+            })
+        });
+
         let api = api.clone();
         let live = Arc::clone(&live);
         thread::spawn(move || poll_events(&api, &live, server));
     }
 
-    detect::start(api.clone(), discord.clone(), Arc::clone(&live));
+    detect::start(discord.clone(), Arc::clone(&live));
 
     eprintln!("listening for Discord RPC");
 
@@ -92,12 +125,10 @@ pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
                         *counter += 1;
                         id
                     };
-                    if let Err(error) =
-                        handle_client(stream, api.clone(), discord, live.clone(), id)
-                    {
+                    if let Err(error) = handle_client(stream, api, discord, live.clone(), id) {
                         eprintln!("rpc client ended: {error}");
                     }
-                    clear_if_owner(&api, &live, id);
+                    clear_if_owner(&live, id);
                 });
             }
             Err(error) => eprintln!("accept failed: {error}"),
@@ -233,7 +264,7 @@ fn handle_command(
                 return send_error(stream, nonce, 4000, "invalid activity");
             }
 
-            let snapshot = {
+            {
                 let mut state = live.lock().unwrap_or_else(|error| error.into_inner());
                 match &gateway {
                     Some(value) => {
@@ -243,11 +274,7 @@ fn handle_command(
                         state.activities.remove(&id);
                     }
                 }
-                activity_list(&state)
-            };
-
-            if let Err(error) = api.post_activities(&snapshot) {
-                eprintln!("activity post failed: {error}");
+                state.changed();
             }
 
             send_json(
@@ -384,18 +411,11 @@ fn normalized_name(name: &str) -> String {
         .collect()
 }
 
-fn clear_if_owner(api: &Api, live: &Arc<Mutex<Live>>, id: u64) {
-    let snapshot = {
-        let mut state = live.lock().unwrap_or_else(|error| error.into_inner());
-        state.clients.remove(&id);
-        if state.activities.remove(&id).is_none() {
-            return;
-        }
-        activity_list(&state)
-    };
-
-    if let Err(error) = api.post_activities(&snapshot) {
-        eprintln!("clear failed: {error}");
+fn clear_if_owner(live: &Mutex<Live>, id: u64) {
+    let mut state = live.lock().unwrap_or_else(|error| error.into_inner());
+    state.clients.remove(&id);
+    if state.activities.remove(&id).is_some() {
+        state.changed();
     }
 }
 
@@ -572,6 +592,50 @@ fn dispatch_event(live: &Mutex<Live>, server: usize, server_count: usize, event:
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn heartbeat_replays_the_game_and_retries_a_failed_clear() {
+        let (publisher, updates) = sync_channel(1);
+        let mut state = Live::default();
+        state.publishers.push(publisher);
+        let game = json!({"name":"Example", "created_at":123});
+        state.activities.insert(1, game.clone());
+        let live = Mutex::new(state);
+        let mut sent = Vec::new();
+
+        sync_presence(&live, updates, Duration::ZERO, |snapshot| {
+            sent.push(snapshot.to_vec());
+            match sent.len() {
+                2 => clear_if_owner(&live, 1),
+                3 => return Err("server unavailable".into()),
+                4 => live.lock().unwrap().publishers.clear(),
+                _ => {}
+            }
+            Ok(())
+        });
+
+        assert_eq!(sent, [vec![game.clone()], vec![game], vec![], vec![]]);
+    }
+
+    #[test]
+    fn slow_server_gets_latest_state_without_blocking_another_server() {
+        let (slow, pending) = sync_channel(1);
+        let (fast, ready) = sync_channel(1);
+        let mut state = Live {
+            publishers: vec![slow, fast],
+            ..Live::default()
+        };
+        state.activities.insert(1, json!({"name":"Example"}));
+        state.changed();
+        ready.try_recv().unwrap();
+
+        let live = Mutex::new(state);
+        clear_if_owner(&live, 1);
+        ready.try_recv().unwrap();
+        pending.try_recv().unwrap();
+        assert!(pending.try_recv().is_err());
+        assert!(activity_list(&live.lock().unwrap()).is_empty());
+    }
 
     #[cfg(unix)]
     #[test]

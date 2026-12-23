@@ -230,6 +230,50 @@ test("POST /activity stores a gateway update and logs who sent it", async () => 
 	onUnload();
 });
 
+test("activity heartbeats restore a restarted plugin and only publish changes", async () => {
+	const mock = mockCtx();
+
+	mock.store.set(7, { helperToken: "test-token" });
+	await onLoad(mock.ctx as TPluginCtx);
+
+	const post = async (activities: unknown[]) => {
+		const reply = mockRes();
+
+		await mock.routes.get("POST /activity")!(mockReq("test-token", JSON.stringify({ activities })), reply.res, {});
+		expect(reply.status()).toBe(200);
+	};
+
+	try {
+		const game = { name: "Game", type: 0, created_at: 123, application_id: "456" };
+
+		await post([]);
+		expect(presence.has(7)).toBe(true);
+		expect(mock.pushes).toHaveLength(0);
+
+		await post([game]);
+		presence.get(7)!.seenAt = 0;
+		await post([game]);
+		expect(presence.get(7)!.seenAt).toBeGreaterThan(0);
+		expect(mock.pushes).toHaveLength(1);
+		expect(mock.logs.filter((line) =>
+			line.includes("activity from"))).toHaveLength(1);
+
+		onUnload();
+		await onLoad(mock.ctx as TPluginCtx);
+		expect(presence.has(7)).toBe(false);
+		await post([game]);
+		expect(presence.get(7)?.activities).toEqual([game]);
+		expect(mock.pushes).toHaveLength(2);
+
+		await post([]);
+		await post([]);
+		expect(mock.pushes).toHaveLength(3);
+		expect(mock.pushes.at(-1)).toEqual({ userId: 7, activities: [] });
+	} finally {
+		onUnload();
+	}
+});
+
 test("GET /presence hides join secrets from other members", async () => {
 	const mock = mockCtx();
 
