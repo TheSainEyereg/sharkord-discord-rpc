@@ -6,7 +6,7 @@ It is not a Discord client. It does not join Discord's gateway, and it does not 
 
 ## Build
 
-You need a Rust toolchain (1.80 or later).
+You need a Rust toolchain (1.88 or later).
 
 ```sh
 cargo build --release --manifest-path helper/Cargo.toml

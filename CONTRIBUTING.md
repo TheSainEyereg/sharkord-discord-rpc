@@ -4,7 +4,7 @@ Use English for issues, pull requests, comments, and user-facing documentation. 
 
 ## Development
 
-Use Bun 1.4.5, Git 2.49 or later, and Rust 1.80 or later. Run these commands from the repository root:
+Use Bun 1.4.5, Git 2.49 or later, and Rust 1.88 or later. Run these commands from the repository root:
 
 ```sh
 bun run setup

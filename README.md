@@ -19,7 +19,7 @@ Enable plugins on the server, then enable Rich Presence. Members need the `USE_P
 
 ## Helper
 
-You need a Rust toolchain (1.80 or later).
+You need a Rust toolchain (1.88 or later).
 
 ```sh
 cargo build --release --manifest-path helper/Cargo.toml
