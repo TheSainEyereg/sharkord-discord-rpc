@@ -51,6 +51,30 @@
 	font-size: 0.6875rem;
 }
 
+/* Keep the avatar and other plugins beside the two lines of member text. */
+[data-testid="member-item"]:has(> .rpc-short > .rpc-label) {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	grid-template-rows: auto auto;
+	grid-auto-flow: column;
+	row-gap: 0;
+
+	> * {
+		grid-row: span 2;
+	}
+
+	> span.truncate {
+		grid-area: 1 / 2;
+	}
+
+	> .rpc-short {
+		grid-area: 2 / 2;
+		max-width: 100%;
+		justify-self: start;
+		line-height: 1rem;
+	}
+}
+
 .rpc-tooltip {
 	pointer-events: none;
 }
