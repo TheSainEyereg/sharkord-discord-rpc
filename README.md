@@ -6,6 +6,10 @@ Target: Sharkord v0.0.35 (SDK v3).
 
 ## Plugin
 
+Download `sharkord-rpc-<version>.tar.gz` from [Releases](https://github.com/TheSainEyereg/sharkord-discord-rpc/releases). Extract it into the server's plugins directory so that `sharkord-rpc/manifest.json` sits directly inside it. Enable plugins on the server, then enable Rich Presence. Members need the `USE_PLUGINS` permission.
+
+### Build from source
+
 You need Bun 1.4.5 and Git 2.49 or later (`git clone --revision`).
 
 ```sh
@@ -15,9 +19,13 @@ bun run build
 
 The package is in `dist/`. To build straight into a test server's plugins directory, set `SHARKORD_PLUGINS_PATH` before running `bun run build`. Use `bun run dev` to rebuild on changes.
 
-Enable plugins on the server, then enable Rich Presence. Members need the `USE_PLUGINS` permission.
-
 ## Helper
+
+On the computer where you play, download the portable helper from a [release tagged `helper-<version>`](https://github.com/TheSainEyereg/sharkord-discord-rpc/releases). Pick the build for your operating system and follow the [setup and pairing instructions](helper/README.md#download).
+
+To [start the helper at login](helper/README.md#start-at-login), run `sharkord-rpc-helper --enable-autostart` from its permanent location.
+
+### Build from source
 
 You need a Rust toolchain (1.88 or later).
 
@@ -25,7 +33,7 @@ You need a Rust toolchain (1.88 or later).
 cargo build --release --manifest-path helper/Cargo.toml
 ```
 
-Run `helper/target/release/sharkord-rpc-helper` on the same machine as the game. Stop the official Discord desktop client if it is using the local RPC socket. See [helper/README.md](helper/README.md) for pairing, saved servers, and how the helper talks to games.
+Use the binary in `helper/target/release/` for [pairing](helper/README.md#pairing).
 
 ## Compatibility
 
