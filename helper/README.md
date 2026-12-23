@@ -14,6 +14,8 @@ Open [Releases](https://github.com/TheSainEyereg/sharkord-discord-rpc/releases) 
 | Linux x64 | `sharkord-rpc-helper-linux-x64.tar.gz` | `sharkord-rpc-helper` |
 | macOS on Apple silicon | `sharkord-rpc-helper-macos-arm64.tar.gz` | `sharkord-rpc-helper` |
 
+The same release also has `detectable.json` and `rpc-bridge.zip`. The zip contains `bridge.exe` and the bridge license. Put `detectable.json` in the helper config directory if Discord and the Sharkord proxy are both unreachable and there is no local cache yet. The bridge zip is only for Linux.
+
 Open a terminal in the extracted folder. On Linux and macOS, the archive preserves the executable permission. If your extraction tool removed it, restore it with this command.
 
 ```sh
@@ -107,7 +109,7 @@ sharkord-rpc-helper --download-bridge
 sharkord-rpc-helper --bridge
 ```
 
-`--download-bridge` writes `bridge.exe` next to `config.json`. An existing file is left alone unless you pass `--force`. `--bridge` turns injection on, `--no-bridge` turns it off. Changing this setting automatically restarts a running helper. If it is stopped, run `--start` before launching the game.
+`--download-bridge` writes `bridge.exe` next to `config.json`. An existing file is left alone unless you pass `--force`. If that download fails, extract `bridge.exe` from `rpc-bridge.zip` on the helper release into the same directory. `--bridge` turns injection on, `--no-bridge` turns it off. Changing this setting automatically restarts a running helper. If it is stopped, run `--start` before launching the game.
 
 With injection off, Proton-GE and Proton-CachyOS need the Steam launch option `PROTON_DISCORD_BRIDGE=1`. If those builds already started `bridge.exe`, the helper leaves it running.
 

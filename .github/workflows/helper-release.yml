@@ -71,3 +71,35 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         shell: bash
         run: gh release upload -- "$RELEASE_TAG" "$ARCHIVE"
+
+      - name: Collect the bridge and detectable cache
+        if: runner.os == 'Linux'
+        working-directory: helper
+        shell: bash
+        run: |
+          export XDG_CONFIG_HOME="$PWD/../helper-config"
+          config_dir="$XDG_CONFIG_HOME/sharkord-rpc-helper"
+          helper=./target/release/sharkord-rpc-helper
+
+          "$helper" --download-bridge
+          curl -fsSL -o "$config_dir/LICENSE" \
+            https://raw.githubusercontent.com/enderice2/rpc-bridge/HEAD/LICENSE
+          zip -j ../rpc-bridge.zip "$config_dir/bridge.exe" "$config_dir/LICENSE"
+
+          printf '%s\n' '{"servers":[{"server":"https://127.0.0.1","token":"release"}],"bridge":false}' \
+            > "$config_dir/config.json"
+          trap '"$helper" --stop || true' EXIT
+          "$helper" --start
+          for _ in $(seq 1 60); do
+            [[ -f "$config_dir/detectable.json" ]] && break
+            sleep 1
+          done
+          cp "$config_dir/detectable.json" ../detectable.json
+
+      - name: Attach the bridge and detectable cache
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        shell: bash
+        run: gh release upload -- "$RELEASE_TAG" rpc-bridge.zip detectable.json
