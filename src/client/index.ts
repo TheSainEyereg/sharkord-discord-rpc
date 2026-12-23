@@ -1,6 +1,6 @@
 import { DiscordApiSettings } from "./discord-api-settings";
 import { UserSettings } from "./user-settings";
-import { ShortActivity, VoiceBadge, VoiceIcon, Profile } from "./presence";
+import { ShortActivity, VoiceBadge, VoiceIcon, Profile, UserActions, Inbox } from "./presence";
 
 export { Background } from "./presence";
 
@@ -8,7 +8,8 @@ export const components = {
 	member_list_item: [ShortActivity],
 	voice_user_row: [VoiceIcon],
 	voice_user_card: [VoiceBadge],
-	user_controls: [ShortActivity],
+	user_controls: [ShortActivity, Inbox],
+	user_popover: [UserActions],
 	user_profile: [Profile],
 	user_settings: [UserSettings]
 };

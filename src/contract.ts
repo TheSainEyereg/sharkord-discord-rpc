@@ -4,6 +4,7 @@ type TActivityTimestamps = {
 };
 
 type TActivityParty = {
+	privacy?: number;
 	id?: string;
 	size?: [number, number];
 };
@@ -16,6 +17,28 @@ type TActivityAssets = {
 	small_text?: string;
 	small_url?: string;
 	invite_cover_image?: string;
+};
+
+type TSessionAction = "join" | "spectate" | "ask" | "invite";
+
+type TSessionNotice = {
+	id: string;
+	action: TSessionAction;
+	applicationId: string;
+	game: string;
+	from: string;
+	expires: number;
+};
+
+type TPrivatePush = { sessions: TSessionNotice[] } | { message: string };
+
+type TSessionResult = { status: "queued" | "sent" | "unavailable" | "offline" | "busy" | "declined" };
+
+type TSessionRequest = {
+	userId: number;
+	applicationId: string;
+	createdAt: number;
+	action: TSessionAction;
 };
 
 type TActivitySecrets = {
@@ -44,6 +67,7 @@ type TActivity = {
 	party?: TActivityParty;
 	assets?: TActivityAssets;
 	secrets?: TActivitySecrets;
+	sessionActions?: TSessionAction[];
 	instance?: boolean;
 	flags?: number;
 	buttons?: TActivityButton[];
@@ -72,6 +96,14 @@ type TPresencePush = {
 
 type TSharkord = {
 	actions: {
+		enterActivity: {
+			payload: TSessionRequest;
+			response: TSessionResult;
+		};
+		answerActivity: {
+			payload: { id: string; accept: boolean };
+			response: TSessionResult;
+		};
 		linkHelper: { payload: Record<string, never>; response: { token: string } };
 		unlinkHelper: { payload: Record<string, never>; response: { linked: boolean } };
 		getDiscordApiSettings: { payload: Record<string, never>; response: TDiscordApiSettings };
@@ -79,7 +111,7 @@ type TSharkord = {
 		checkDiscordApi: { payload: Record<string, never>; response: { ok: boolean } };
 	};
 	userData: TUserData;
-	push: TPresencePush;
+	push: TPresencePush | TPrivatePush;
 };
 
 export type {
@@ -92,6 +124,11 @@ export type {
 	TDiscordApiSettings,
 	TPresencePush,
 	TPresenceUpdate,
+	TSessionAction,
+	TSessionRequest,
+	TSessionResult,
+	TSessionNotice,
+	TPrivatePush,
 	TSharkord,
 	TUserData
 };

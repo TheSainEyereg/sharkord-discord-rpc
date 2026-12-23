@@ -1,14 +1,15 @@
-import { actions, useClientEvent, usePush, useStoreSelector } from "@sharkord/plugin-sdk/client";
+import { actions, useClientEvent, usePush, useStoreSelector, useToast } from "@sharkord/plugin-sdk/client";
 import { TooltipContent, TooltipRoot, TooltipTrigger } from "@sharkord/ui";
 import { useCallback, useEffect, useReducer } from "react";
 import { createPortal } from "react-dom";
-import type { TPresencePush, TSharkord } from "../contract";
+import type { TPresencePush, TSessionNotice, TSharkord } from "../contract";
 import { ActivityCard, ActivityHint, ActivityIcon } from "./activity-card";
 import { shortLabel, snapshot, updatePresence } from "./display";
 import { clearArtwork, loadArtwork } from "./artwork";
+import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
 import styles from "./presence.css" with { type: "text" };
 
-type Slot = { userId: number; kind: "short" | "voice" | "badge" | "profile" | "hint" };
+type Slot = { userId: number; kind: "short" | "voice" | "badge" | "profile" | "hint" | "actions" | "inbox" };
 
 // Sharkord mounts slots outside Background. Only Background renders their contents.
 let nextTarget = 0;
@@ -29,7 +30,7 @@ function Target({ userId, kind }: Slot) {
 		};
 	}, [userId, kind]);
 
-	if (kind === "profile" || kind === "hint")
+	if (kind === "profile" || kind === "hint" || kind === "actions" || kind === "inbox")
 		return <div ref={attach} style={{ display: "contents" }} />;
 
 	// Keep the trigger in the row's React tree so clicks reach Sharkord's popover.
@@ -56,14 +57,35 @@ export const VoiceIcon = ({ userId }: { userId: number }) =>
 export const VoiceBadge = ({ userId }: { userId: number }) =>
 	<Target userId={userId} kind="badge" />;
 
+export const Inbox = ({ userId }: { userId: number }) =>
+	<Target userId={userId} kind="inbox" />;
+
+export const UserActions = ({ userId }: { userId: number }) =>
+	<Target userId={userId} kind="actions" />;
+
 export const Profile = ({ userId }: { userId: number }) =>
 	<Target userId={userId} kind="profile" />;
 
-function content({ userId, kind }: Slot, ownUserId?: number) {
-	const activities = snapshot.get(userId);
+let sessions: TSessionNotice[] = [];
+let sessionsChanged = false;
 
-	if (!activities?.length)
+function content({ userId, kind }: Slot, ownUserId?: number) {
+	if (kind === "inbox")
+		return sessions.length ? <SessionInbox sessions={sessions} /> : null;
+
+	const activities = snapshot.get(userId) ?? [];
+	const own = userId === ownUserId || ownUserId === undefined;
+	const multiple = activities.length > 1;
+
+	if (!activities.length && kind !== "profile")
 		return null;
+
+	if (kind === "actions") {
+		if (own || multiple || !activities[0].sessionActions?.length)
+			return null;
+
+		return <SessionButtons compact userId={userId} activity={activities[0]} />;
+	}
 
 	if (kind === "profile") {
 		const cards = [];
@@ -72,10 +94,28 @@ function content({ userId, kind }: Slot, ownUserId?: number) {
 		for (const [position, activity] of activities.entries()) {
 			const key = `${activity.application_id ?? activity.name}-${position}`;
 
-			cards.push(<ActivityCard key={key} activity={activity} own={userId === ownUserId} />);
+			cards.push(<ActivityCard key={key} activity={activity} own={own} sessionUserId={multiple && !own ? userId : undefined} />);
 		}
 
-		return <div className="rpc-profile">{cards}</div>;
+		const invites = own
+			? []
+			: snapshot.get(ownUserId)?.filter((activity) =>
+				activity.sessionActions?.includes("ask")) ?? [];
+
+		if (!cards.length && !invites.length)
+			return null;
+
+		return (
+			<div className="rpc-profile">
+				{cards}
+				{invites.length > 0 && (
+					<div className="rpc-invites">
+						{invites.map((activity) =>
+							<SessionButtons key={`${activity.application_id}-${activity.created_at}`} userId={userId} activity={activity} invite />)}
+					</div>
+				)}
+			</div>
+		);
 	}
 
 	const [activity] = activities;
@@ -121,6 +161,7 @@ async function refresh() {
 	const { signal } = request;
 
 	changed.clear();
+	sessionsChanged = false;
 
 	try {
 		const response = await actions.fetchPluginRoute("sharkord-rpc", "/presence", { signal });
@@ -128,10 +169,13 @@ async function refresh() {
 		if (!response.ok)
 			throw new Error(`Presence request failed (${response.status})`);
 
-		const { users }: { users: TPresencePush[] } = await response.json();
+		const { users, sessions: inbox }: { users: TPresencePush[]; sessions?: TSessionNotice[] } = await response.json();
 
 		if (signal.aborted)
 			return;
+
+		if (!sessionsChanged)
+			sessions = inbox ?? [];
 
 		// Pushes received during the fetch take precedence, including clears.
 		for (const id of snapshot.keys())
@@ -155,6 +199,8 @@ async function refresh() {
 }
 
 export function Background() {
+	const toast = useToast();
+
 	const ownUserId = useStoreSelector((state) =>
 		state.ownUserId);
 
@@ -162,6 +208,26 @@ export function Background() {
 		revision + 1, 0);
 
 	usePush<TSharkord>((push) => {
+		if ("message" in push) {
+			toast.info(push.message);
+
+			return;
+		}
+
+		if ("sessions" in push) {
+			sessionsChanged = true;
+
+			for (const item of push.sessions)
+				if (!sessions.some((old) =>
+					old.id === item.id && old.action === item.action))
+					toast.info(`${noticeText(item)} Open Game requests next to your microphone.`);
+
+			sessions = push.sessions;
+			redraw?.();
+
+			return;
+		}
+
 		if (request)
 			changed.add(push.userId);
 
@@ -181,6 +247,7 @@ export function Background() {
 			request = undefined;
 			changed.clear();
 			snapshot.clear();
+			sessions = [];
 			clearArtwork();
 		};
 	}, [renderSlots]);

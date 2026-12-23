@@ -1,0 +1,78 @@
+import { afterEach, expect, test } from "bun:test";
+import { answerActivity, cancelSessions, enterActivity, expireSessions, notices } from "./sessions";
+import type { TActivity, TPrivatePush } from "../contract";
+
+afterEach(() =>
+	cancelSessions());
+
+function setup() {
+	const game: TActivity = {
+		application_id: "123", created_at: 11, type: 0, name: "Game",
+		party: { id: "lobby", privacy: 0, size: [1, 2] }, secrets: { join: "private" }
+	};
+
+	const find = (id: number) =>
+		id === 1 ? [game] : [];
+
+	const pushes: TPrivatePush[] = [];
+
+	const push = (_id: number, data: TPrivatePush) =>
+		pushes.push(data);
+
+	const enter = (action: "ask" | "invite" | "join") =>
+		enterActivity(action === "invite" ? 1 : 2, "Ada", {
+			userId: action === "invite" ? 2 : 1, applicationId: "123", createdAt: 11, action
+		}, find, push);
+
+	const answer = (userId: number, id: string, accept: boolean, app?: string) =>
+		answerActivity(userId, { id, accept }, find, push, app);
+
+	return { enter, answer, find, push, pushes, game };
+}
+
+test("private parties require approval and only the host can approve a join request", () => {
+	const { enter, answer, pushes } = setup();
+
+	expect(enter("join").status).toBe("unavailable");
+	expect(enter("ask").status).toBe("sent");
+
+	const [{ id }] = notices(1);
+
+	expect(notices(2)).toEqual([]);
+	expect(answer(2, id, true).status).toBe("unavailable");
+	expect(answer(1, id, true, "999").status).toBe("unavailable");
+	expect(answer(1, id, true).status).toBe("queued");
+	expect(answer(1, id, true).status).toBe("unavailable");
+	expect(notices(2)[0].action).toBe("join");
+	expect(JSON.stringify(pushes)).not.toContain("private");
+});
+
+test("invitations survive score updates but not a lobby change or a full party", () => {
+	const { enter, answer, game, find, push } = setup();
+
+	expect(enter("invite").status).toBe("sent");
+
+	const [{ id }] = notices(2);
+
+	expect(answer(1, id, true).status).toBe("unavailable");
+	game.created_at++;
+	expect(answer(2, id, true).status).toBe("queued");
+	game.party = { id: "new", size: [1, 2] };
+	expireSessions(find, push);
+	expect(notices(2)).toEqual([]);
+	game.created_at--;
+	enter("invite");
+	game.party.size = [2, 2];
+	expect(answer(2, notices(2)[0].id, true).status).toBe("unavailable");
+});
+
+test("declining or unlinking cancels outstanding requests", () => {
+	const { enter, answer, push } = setup();
+
+	enter("ask");
+	expect(answer(1, notices(1)[0].id, false).status).toBe("declined");
+	expect(notices(2)).toEqual([]);
+	enter("invite");
+	cancelSessions(1, push);
+	expect(notices(2)).toEqual([]);
+});

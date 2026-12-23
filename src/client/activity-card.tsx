@@ -1,5 +1,6 @@
 import { Button, Card, CardTitle, Tooltip } from "@sharkord/ui";
 import { useEffect, useState } from "react";
+import { SessionButtons } from "./session-buttons";
 import { applicationIcon, assetUrl } from "./artwork";
 import { heading, hintLines, partyHint, partyLabel, timeLabel, type PublicActivity } from "./display";
 import type { TActivityTimestamps } from "../contract";
@@ -156,7 +157,7 @@ export function ActivityIcon({ activity, profile = false }: { activity: PublicAc
 	);
 }
 
-export function ActivityCard({ activity, own }: { activity: PublicActivity; own: boolean }) {
+export function ActivityCard({ activity, own, sessionUserId }: { activity: PublicActivity; own: boolean; sessionUserId?: number }) {
 	const { name, timestamps } = activity;
 	const title = heading(activity);
 	const details = linkedText(activity.details, activity.details_url);
@@ -191,6 +192,7 @@ export function ActivityCard({ activity, own }: { activity: PublicActivity; own:
 					)}
 				</div>
 			</div>
+			{sessionUserId !== undefined && activity.sessionActions?.length ? <SessionButtons userId={sessionUserId} activity={activity} /> : null}
 			{buttons?.map(({ label, url }) =>
 				(
 					<Tooltip key={`${label}-${url}`} content={<span className="rpc-hint">{url}</span>}>

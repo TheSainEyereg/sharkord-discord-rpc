@@ -158,3 +158,25 @@
 	max-height: 40dvh;
 	overflow-y: auto;
 }
+
+.rpc-notice {
+	display: grid;
+	gap: 8px;
+	margin-top: 12px;
+	font-size: 0.875rem;
+	overflow-wrap: anywhere;
+}
+
+.rpc-invites {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 6px;
+	margin-top: 10px;
+}
+
+.rpc-invites button {
+	overflow: hidden;
+	white-space: normal;
+	height: auto;
+	overflow-wrap: anywhere;
+}

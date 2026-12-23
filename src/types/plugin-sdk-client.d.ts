@@ -27,6 +27,7 @@ declare const useUserData: <C extends TPluginContract>() => {
 };
 
 declare const useToast: () => {
+	info(message: string): string | undefined;
 	success(message: string): string | undefined;
 	error(message: string): string | undefined;
 };

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { activitySummary, parsePresenceUpdate, withoutSecrets } from "../activity";
-import type { TActivity, TDiscordApiSettings, TPresencePush, TSharkord, TUserData } from "../contract";
+import { activitySummary, parsePresenceUpdate, sessionActions, withoutSecrets } from "../activity";
+import type { TActivity, TDiscordApiSettings, TPresencePush, TPrivatePush, TSharkord, TUserData } from "../contract";
 import {
 	STORAGE_KEY,
 	allowRequest,
@@ -14,6 +14,7 @@ import {
 	settingsError
 } from "./discord-api";
 import { bearerToken, readBody, sendJson } from "./http";
+import { answerActivity, cancelSessions, enterActivity, expireSessions, notices, pollEvents } from "./sessions";
 
 const HEARTBEAT_MS = 45_000;
 
@@ -76,6 +77,7 @@ export type TPluginCtx = {
 	};
 	push: {
 		toAll(data: TPresencePush): void;
+		toUser(userId: number, data: TPrivatePush): void;
 	};
 };
 
@@ -120,17 +122,25 @@ const userIdFor = (req: IncomingMessage): number | undefined => {
 	return tokens.get(token);
 };
 
-const publicActivities = (userId: number, viewerId: number, activities: TActivity[]) => {
-	if (userId === viewerId)
-		return activities;
+const publicActivity = (activity: TActivity, own = false) => {
+	const copy = own ? { ...activity } : withoutSecrets(activity);
+	const actions = sessionActions(activity);
 
-	return activities.map(withoutSecrets);
+	if (actions.length)
+		copy.sessionActions = actions;
+
+	return copy;
 };
+
+const publicActivities = (userId: number, viewerId: number, activities: TActivity[]) =>
+	activities.map((activity) =>
+		publicActivity(activity, userId === viewerId));
 
 const publish = (ctx: TPluginCtx, userId: number, activities: TActivity[]) => {
 	ctx.push.toAll({
 		userId,
-		activities: activities.map(withoutSecrets)
+		activities: activities.map((activity) =>
+			publicActivity(activity))
 	});
 };
 
@@ -177,9 +187,62 @@ const handleActivity = async (
 	}
 
 	presence.set(userId, { activities, seenAt: Date.now() });
+	expireSessions(liveActivities, ctx.push.toUser);
 	await logPresence(ctx, userId, activities);
 	publish(ctx, userId, activities);
 	sendJson(res, 200, { activities });
+};
+
+const liveActivities = (userId: number) => {
+	const current = presence.get(userId);
+
+	if (current && current.seenAt >= Date.now() - HEARTBEAT_MS)
+		return current.activities;
+};
+
+const handleEvents = async (
+	ctx: TPluginCtx,
+	req: IncomingMessage,
+	res: ServerResponse,
+	reply = false
+) => {
+	const userId = userIdFor(req);
+
+	if (userId === undefined) {
+		sendJson(res, 401, { error: "invalid helper token" });
+
+		return;
+	}
+
+	let body;
+
+	try {
+		body = JSON.parse(await readBody(req));
+	} catch {
+		sendJson(res, 400, { error: "invalid json" });
+
+		return;
+	}
+
+	if (res.destroyed || userIdFor(req) !== userId) {
+		sendJson(res, 401, { error: "invalid helper token" });
+
+		return;
+	}
+
+	if (reply) {
+		if (typeof body?.applicationId !== "string") {
+			sendJson(res, 400, { error: "invalid application" });
+
+			return;
+		}
+
+		sendJson(res, 200, answerActivity(userId, body, liveActivities, ctx.push.toUser, body.applicationId));
+
+		return;
+	}
+
+	pollEvents(userId, body?.subscriptions, res, liveActivities, ctx.push.toUser, body?.ack);
 };
 
 const handlePing = (
@@ -223,7 +286,9 @@ const handlePresence = (
 			activities: publicActivities(userId, viewerId, live.activities)
 		}));
 
-	sendJson(res, 200, { users });
+	const sessions = notices(viewerId);
+
+	sendJson(res, 200, sessions.length ? { users, sessions } : { users });
 };
 
 const loadDiscordApi = async (ctx: TPluginCtx) => {
@@ -318,12 +383,15 @@ const handleDiscordDetectable = async (
 };
 
 const expireStale = async (ctx: TPluginCtx) => {
+	expireSessions(liveActivities, ctx.push.toUser);
+
 	const cutoff = Date.now() - HEARTBEAT_MS;
 
 	for (const [userId, live] of presence) {
 		if (live.seenAt >= cutoff)
 			continue;
 
+		cancelSessions(userId, ctx.push.toUser);
 		presence.delete(userId);
 
 		if (live.activities.length > 0) {
@@ -339,6 +407,27 @@ async function onLoad(ctx: TPluginCtx) {
 	await loadDiscordApi(ctx);
 
 	ctx.actions.register({
+		name: "enterActivity",
+		logPayload: false,
+		async executes({ userId }, payload) {
+			const user = await ctx.users.get(userId);
+
+			if (!user)
+				return { status: "unavailable" };
+
+			return enterActivity(userId, user.name, payload, liveActivities, ctx.push.toUser);
+		}
+	});
+
+	ctx.actions.register({
+		name: "answerActivity",
+		logPayload: false,
+		async executes({ userId }, payload) {
+			return answerActivity(userId, payload, liveActivities, ctx.push.toUser);
+		}
+	});
+
+	ctx.actions.register({
 		name: "linkHelper",
 		async executes(actionCtx) {
 			const token = newToken();
@@ -346,7 +435,10 @@ async function onLoad(ctx: TPluginCtx) {
 
 			await ctx.userData.set(actionCtx.userId, { helperToken: token });
 			rememberToken(actionCtx.userId, token, previous);
-			presence.delete(actionCtx.userId);
+			cancelSessions(actionCtx.userId, ctx.push.toUser);
+
+			if (presence.delete(actionCtx.userId))
+				publish(ctx, actionCtx.userId, []);
 
 			return { token };
 		}
@@ -359,6 +451,7 @@ async function onLoad(ctx: TPluginCtx) {
 
 			await ctx.userData.set(actionCtx.userId, {});
 			rememberToken(actionCtx.userId, undefined, previous);
+			cancelSessions(actionCtx.userId, ctx.push.toUser);
 			presence.delete(actionCtx.userId);
 			publish(ctx, actionCtx.userId, []);
 
@@ -414,6 +507,10 @@ async function onLoad(ctx: TPluginCtx) {
 
 	ctx.http.post("/activity", (req, res) =>
 		handleActivity(ctx, req, res));
+	ctx.http.post("/events", (req, res) =>
+		handleEvents(ctx, req, res));
+	ctx.http.post("/answer", (req, res) =>
+		handleEvents(ctx, req, res, true));
 	ctx.http.post("/ping", (req, res) =>
 		handlePing(req, res));
 	ctx.http.get("/presence", (req, res, routeCtx) =>
@@ -436,6 +533,7 @@ async function onLoad(ctx: TPluginCtx) {
 function onUnload() {
 	stopExpiry?.();
 	stopExpiry = undefined;
+	cancelSessions();
 	tokens.clear();
 	presence.clear();
 	discordApi = parseSettings(undefined);

@@ -1,5 +1,6 @@
 import type {
 	ButtonHTMLAttributes,
+	ComponentType,
 	InputHTMLAttributes,
 	LabelHTMLAttributes,
 	ReactElement,
@@ -32,10 +33,15 @@ type TSettingsSectionProps = {
 	className?: string;
 };
 
+declare const Popover: (props: { children: ReactNode }) => ReactNode;
+declare const PopoverTrigger: (props: { children: ReactElement; asChild: boolean }) => ReactNode;
+declare const PopoverContent: (props: { children: ReactNode; side: "top" }) => ReactNode;
 declare const TooltipRoot: (props: { children: ReactNode; delayDuration: number; disableHoverableContent: boolean }) => ReactNode;
 declare const TooltipTrigger: (props: { children: ReactElement; asChild: boolean }) => ReactNode;
 declare const TooltipContent: (props: { children: ReactNode; className: string; sideOffset: number }) => ReactNode;
 declare const Tooltip: (props: { children: ReactElement; content: ReactNode }) => ReactNode;
+
+declare const IconButton: (props: TButtonProps & { icon: ComponentType; size: "sm" }) => ReactNode;
 
 declare const Button: (props: TButtonProps) => ReactNode;
 
@@ -54,8 +60,12 @@ export {
 	Card,
 	CardTitle,
 	Group,
+	IconButton,
 	Input,
 	Label,
+	Popover,
+	PopoverTrigger,
+	PopoverContent,
 	SettingsSection,
 	Switch,
 	Tooltip,
