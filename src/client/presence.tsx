@@ -36,14 +36,16 @@ function Target({ userId, kind }: Slot) {
 		return <div ref={attach} style={{ display: "contents" }} />;
 
 	// Keep the trigger in the row's React tree so clicks reach Sharkord's popover.
-	const className = kind === "short" ? "rpc-trigger rpc-short" : "rpc-trigger";
+	const className = kind === "short"
+		? "rpc-trigger rpc-short inline-flex min-w-0 items-center"
+		: "rpc-trigger inline-flex shrink-0 items-center";
 
 	return (
 		<TooltipRoot delayDuration={200} disableHoverableContent>
 			<TooltipTrigger asChild>
 				<span ref={attach} className={className} />
 			</TooltipTrigger>
-			<TooltipContent className="rpc-tooltip" sideOffset={4}>
+			<TooltipContent className="rpc-tooltip pointer-events-none" sideOffset={4}>
 				<Target userId={userId} kind="hint" />
 			</TooltipContent>
 		</TooltipRoot>
@@ -153,10 +155,10 @@ function content({ userId, kind }: Slot, ownUserId?: number) {
 			return null;
 
 		return (
-			<div className="rpc-profile">
+			<div className="rpc-profile overflow-y-auto">
 				{cards}
 				{invites.length > 0 && (
-					<div className="rpc-invites">
+					<div className="rpc-invites grid gap-1.5">
 						{invites.map((activity) =>
 							<SessionButtons key={`${activity.application_id}-${activity.created_at}`} userId={userId} activity={activity} invite />)}
 					</div>
@@ -182,7 +184,7 @@ function content({ userId, kind }: Slot, ownUserId?: number) {
 	return (
 		<span className="rpc-label">
 			<span className="rpc-icon"><ActivityIcon activity={activity} /></span>
-			<span>{label}</span>
+			<span className="truncate">{label}</span>
 		</span>
 	);
 }

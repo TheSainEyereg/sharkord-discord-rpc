@@ -15,5 +15,5 @@ export const components = {
 };
 
 export const tabs = [
-	{ id: "discord-api", label: "Discord Proxy", component: DiscordApiSettings }
+	{ id: "discord-api", label: "Discord API/CDN", component: DiscordApiSettings }
 ];

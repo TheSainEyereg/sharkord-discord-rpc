@@ -17,7 +17,7 @@ function linkedText(text?: string, url?: string) {
 
 	return (
 		<Tooltip content={<span className="rpc-hint">{url}</span>}>
-			<a href={url} target="_blank" rel="noopener noreferrer">{text}</a>
+			<a className="hover:underline" href={url} target="_blank" rel="noopener noreferrer">{text}</a>
 		</Tooltip>
 	);
 }
@@ -52,7 +52,7 @@ function Timer({ timestamps }: { timestamps: TActivityTimestamps }) {
 
 	const label = timeLabel(timestamps, now);
 
-	return <span className="rpc-time">{label}</span>;
+	return <span className="tabular-nums">{label}</span>;
 }
 
 export function ActivityHint({ activity }: { activity: PublicActivity }) {
@@ -64,7 +64,9 @@ export function ActivityHint({ activity }: { activity: PublicActivity }) {
 			<strong>{title}</strong>
 			{lines.map((line) =>
 				<div key={line}>{line}</div>)}
-			{activity.timestamps && <Timer timestamps={activity.timestamps} />}
+			{activity.timestamps && (
+				<span className="block w-fit opacity-80"><Timer timestamps={activity.timestamps} /></span>
+			)}
 		</div>
 	);
 }
@@ -105,7 +107,7 @@ export function ActivityIcon({ activity, profile = false }: { activity: PublicAc
 
 		return (
 			<Tooltip content={<span className="rpc-hint">{label}</span>}>
-				<span>{fallback}</span>
+				<span className="block">{fallback}</span>
 			</Tooltip>
 		);
 	}
@@ -117,6 +119,7 @@ export function ActivityIcon({ activity, profile = false }: { activity: PublicAc
 
 		const image = (
 			<img
+				className="object-cover"
 				src={src}
 				alt={profile ? title || activity.name : ""}
 				referrerPolicy="no-referrer"
@@ -132,7 +135,7 @@ export function ActivityIcon({ activity, profile = false }: { activity: PublicAc
 		const caption = (
 			<span className="rpc-hint">
 				{title || activity.name}
-				{webLink(url) && <span className="rpc-destination">{url}</span>}
+				{webLink(url) && <span className="block opacity-80">{url}</span>}
 			</span>
 		);
 
@@ -141,7 +144,7 @@ export function ActivityIcon({ activity, profile = false }: { activity: PublicAc
 			: image;
 
 		return (
-			<span className={badge ? "rpc-small" : undefined}>
+			<span className={badge ? "rpc-small" : "block"}>
 				<Tooltip content={caption}>{target}</Tooltip>
 			</span>
 		);
@@ -171,10 +174,10 @@ export function ActivityCard({ activity, own, sessionUserId }: { activity: Publi
 			webLink(url)).slice(0, 2);
 
 	return (
-		<Card className="rpc-activity gap-2 p-3 shadow-none">
+		<Card className="rpc-activity mt-3 gap-2 p-3 wrap-anywhere shadow-none">
 			<CardTitle className="text-xs text-muted-foreground">{title}</CardTitle>
-			<div className="rpc-body">
-				<div className="rpc-art"><ActivityIcon activity={activity} profile /></div>
+			<div className="rpc-body flex items-center">
+				<div className="rpc-art relative shrink-0"><ActivityIcon activity={activity} profile /></div>
 				<div>
 					<strong>{name}</strong>
 					{details && <div>{details}</div>}
@@ -187,7 +190,7 @@ export function ActivityCard({ activity, own, sessionUserId }: { activity: Publi
 					)}
 					{timestamps && (
 						<Tooltip content={<TimeHint timestamps={timestamps} />}>
-							<span className="rpc-clock"><Timer timestamps={timestamps} /></span>
+							<span className="block w-fit text-muted-foreground"><Timer timestamps={timestamps} /></span>
 						</Tooltip>
 					)}
 				</div>
@@ -197,7 +200,7 @@ export function ActivityCard({ activity, own, sessionUserId }: { activity: Publi
 				(
 					<Tooltip key={`${label}-${url}`} content={<span className="rpc-hint">{url}</span>}>
 						<Button asChild variant="secondary">
-							<a href={url} target="_blank" rel="noopener noreferrer"><span>{label}</span></a>
+							<a href={url} target="_blank" rel="noopener noreferrer"><span className="truncate">{label}</span></a>
 						</Button>
 					</Tooltip>
 				))}

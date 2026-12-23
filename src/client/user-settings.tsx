@@ -60,10 +60,7 @@ const UserSettings = () => {
 					GitHub
 				</a>
 			</Button>
-			<Group
-				label="Interface"
-				description="Show activity below member names and next to your online status. These layout changes may break after a Sharkord update."
-			>
+			<Group label="Interface">
 				<Label className="w-full justify-between">
 					Enable unofficial UI patches
 					<Switch
@@ -72,6 +69,9 @@ const UserSettings = () => {
 						onCheckedChange={changePatches}
 					/>
 				</Label>
+				<span className="text-xs text-muted-foreground">
+					These patches make Sharkord look more like Discord by showing activity below member names and next to your online status. They may break after a Sharkord update.
+				</span>
 			</Group>
 			<Group
 				label="Helper"

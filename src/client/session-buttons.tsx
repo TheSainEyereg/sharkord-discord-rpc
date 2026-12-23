@@ -128,7 +128,7 @@ function SessionNotice({ notice }: { notice: TSessionNotice }) {
 	}
 
 	return (
-		<div className="rpc-notice">
+		<div className="mt-3 grid gap-2 text-sm wrap-anywhere">
 			<p>{description}</p>
 			<div className="flex gap-2">
 				{offer

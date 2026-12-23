@@ -4,8 +4,8 @@ function createPanelTargets() {
 	const status = document.createElement("span");
 	const logo = document.createElement("span");
 
-	status.className = "rpc-own-status";
-	logo.className = "rpc-own-logo";
+	status.className = "rpc-own-status min-w-0 truncate text-xs text-muted-foreground";
+	logo.className = "rpc-own-logo grid shrink-0";
 
 	return { status, logo };
 }

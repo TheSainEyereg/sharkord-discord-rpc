@@ -60,22 +60,13 @@ function DiscordApiSettings() {
 	};
 
 	return (
-		<SettingsSection title="Discord Proxy">
+		<SettingsSection title="Discord API/CDN">
 			<Label className="w-full justify-between">
 				Allow proxying Discord API requests
 				<Switch
 					checked={settings.enabled}
 					onCheckedChange={(enabled) => {
 						setSettings({ ...settings, enabled });
-					}}
-				/>
-			</Label>
-			<Label className="w-full justify-between">
-				Proxy Discord CDN images
-				<Switch
-					checked={settings.cdnEnabled}
-					onCheckedChange={(cdnEnabled) => {
-						setSettings({ ...settings, cdnEnabled });
 					}}
 				/>
 			</Label>
@@ -92,6 +83,15 @@ function DiscordApiSettings() {
 					/>
 				</Group>
 			)}
+			<Label className="w-full justify-between">
+				Proxy Discord CDN images
+				<Switch
+					checked={settings.cdnEnabled}
+					onCheckedChange={(cdnEnabled) => {
+						setSettings({ ...settings, cdnEnabled });
+					}}
+				/>
+			</Label>
 			{proxyEnabled && (
 				<Label className="w-full justify-between">
 					Use an upstream proxy
