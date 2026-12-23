@@ -79,12 +79,12 @@ How activity is obtained.
 
 | | Discord | Plugin | |
 | --- | --- | --- | --- |
-| Member list (line under the name) | ✅ | 🚧 | Slot `MEMBER_LIST_ITEM` sits **beside** the name. Host has no second line. |
-| Own panel, bottom left (`Playing …`) | ✅ | 🚧 | `USER_CONTROLS` sits between you and mute. The `online` line stays the host’s. |
-| Profile / popover card | ✅ | 🚧 | `USER_PROFILE` below the bio (same UI for popover and full profile). |
+| Member list (line under the name) | ✅ | ✅ | Slot `MEMBER_LIST_ITEM` sits **beside** the name. Host has no second line. |
+| Own panel, bottom left (`Playing …`) | ✅ | ✅ | `USER_CONTROLS` sits between you and mute. The `online` line stays the host’s. |
+| Profile / popover card | ✅ | ✅ | `USER_PROFILE` below the bio (same UI for popover and full profile). |
 | Join / link buttons on the profile | ✅ | 🚧 | `USER_POPOVER`, next to DM. |
-| Voice sidebar | ✅ | 🚧 | `VOICE_USER_ROW` after the name. |
-| Voice tile | ✅ | 🚧 | `VOICE_USER_CARD` in the corner of the card. |
+| Voice sidebar | ✅ | ✅ | Activity icon after the name in `VOICE_USER_ROW`. |
+| Voice tile | ✅ | ✅ | Activity icon in the corner of `VOICE_USER_CARD`. |
 | Friends / Active Now / DM list | ✅ | 🚫 | No such screen. |
 | Join invite in chat | ✅ | 🚫 | No slot. Buttons go on the profile. |
 | In-game overlay | ✅ | 🚫 |  |

@@ -1,0 +1,160 @@
+.rpc-trigger {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+}
+
+.rpc-trigger:empty {
+	display: none;
+}
+
+.rpc-trigger.rpc-short {
+	min-width: 0;
+	max-width: min(45%, 14ch);
+	flex-shrink: 1;
+	font-size: 0.6875rem;
+}
+
+.rpc-tooltip {
+	pointer-events: none;
+}
+
+.rpc-tooltip:not(:has(.rpc-hint)) {
+	visibility: hidden;
+}
+
+.rpc-hint {
+	display: block;
+	max-width: min(16rem, 75vw);
+	overflow-wrap: anywhere;
+}
+
+.rpc-destination {
+	display: block;
+	opacity: 0.8;
+}
+
+.rpc-hint .rpc-time {
+	color: inherit;
+	opacity: 0.8;
+}
+
+.rpc-label {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	max-width: 100%;
+	overflow: hidden;
+	white-space: nowrap;
+	color: var(--muted-foreground);
+	font-size: 0.6875rem;
+	pointer-events: none;
+}
+
+.rpc-label > span:last-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.rpc-icon {
+	display: grid;
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--muted-foreground);
+	pointer-events: none;
+}
+
+.rpc-icon img,
+.rpc-icon svg {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	border-radius: 3px;
+}
+
+.rpc-badge {
+	width: 24px;
+	height: 24px;
+	padding: 3px;
+	border-radius: 6px;
+	background: rgb(0 0 0 / 65%);
+	color: white;
+}
+
+.rpc-activity {
+	margin-top: 12px;
+	font-size: 0.8125rem;
+	overflow-wrap: anywhere;
+}
+
+.rpc-clock,
+.rpc-hint .rpc-time {
+	display: block;
+	width: fit-content;
+}
+
+.rpc-body {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.rpc-body a:hover {
+	text-decoration: underline;
+}
+
+.rpc-time {
+	font-variant-numeric: tabular-nums;
+	color: var(--muted-foreground);
+}
+
+.rpc-art {
+	position: relative;
+	flex: none;
+}
+
+.rpc-art svg {
+	width: 64px;
+	height: 64px;
+	padding: 14px;
+	border-radius: 8px;
+	background: var(--muted);
+	color: var(--muted-foreground);
+}
+
+.rpc-art > span {
+	display: block;
+}
+
+.rpc-art img {
+	width: 64px;
+	height: 64px;
+	border-radius: 8px;
+	object-fit: cover;
+}
+
+.rpc-art .rpc-small img {
+	width: 24px;
+	height: 24px;
+	border-radius: 50%;
+}
+
+.rpc-art .rpc-small {
+	border-radius: 50%;
+	position: absolute;
+	bottom: -3px;
+	right: -3px;
+	outline: 2px solid var(--card);
+}
+
+.rpc-activity > a span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.rpc-profile {
+	max-height: 40dvh;
+	overflow-y: auto;
+}
