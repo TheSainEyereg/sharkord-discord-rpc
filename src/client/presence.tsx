@@ -7,6 +7,7 @@ import { ActivityCard, ActivityHint, ActivityIcon } from "./activity-card";
 import { shortLabel, snapshot, updatePresence, type PublicActivity } from "./display";
 import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
+import { createPresenceRefresh } from "./refresh";
 import { usePanelPatch } from "./ui-patches";
 import patchStyles from "./ui-patches.css" with { type: "text" };
 import styles from "./presence.css" with { type: "text" };
@@ -194,7 +195,6 @@ type PresenceResponse = { users: TPresencePush[]; cdnEnabled?: boolean; sessions
 let cdnEnabled: boolean | undefined;
 
 let request: {
-	controller: AbortController;
 	changedUsers: Set<number>;
 	proxyChanged: boolean;
 	sessionsChanged: boolean;
@@ -242,21 +242,17 @@ function receive(push: TPublicPush) {
 	updatePresence(push);
 
 	// Wait for the initial proxy setting before contacting Discord.
-	if (request && cdnEnabled === undefined)
+	if (cdnEnabled === undefined)
 		return;
 
 	loadUserArtwork(push.userId);
 	renderPresence();
 }
 
-async function refresh() {
-	request?.controller.abort();
-
-	const controller = new AbortController();
-	const { signal } = controller;
+const { refresh, stop } = createPresenceRefresh(async (signal) => {
 	const changedUsers = new Set<number>();
 
-	request = { controller, changedUsers, proxyChanged: false, sessionsChanged: false };
+	request = { changedUsers, proxyChanged: false, sessionsChanged: false };
 
 	try {
 		const response = await fetchRoute("/presence", { signal });
@@ -283,16 +279,13 @@ async function refresh() {
 		for (const user of users)
 			if (!changedUsers.has(user.userId))
 				updatePresence(user);
-	} catch (error) {
-		if (!signal.aborted)
-			console.warn("Could not load Sharkord presence", error);
+
+		reloadArtwork();
 	} finally {
-		if (!signal.aborted) {
+		if (!signal.aborted)
 			request = undefined;
-			reloadArtwork();
-		}
 	}
-}
+});
 
 export function Background() {
 	const toast = useToast();
@@ -339,7 +332,7 @@ export function Background() {
 
 		return () => {
 			redraw = undefined;
-			request?.controller.abort();
+			stop();
 			request = undefined;
 			snapshot.clear();
 			cdnEnabled = undefined;
