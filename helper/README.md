@@ -43,24 +43,24 @@ One helper process can post to several saved servers. It still listens on one se
 
 Native Linux and Windows games that speak Discord RPC can connect while the helper is running.
 
-Windows games under Proton or Wine open a named pipe instead of that Linux socket. On Linux the helper watches for those Wine prefixes and starts [rpc-bridge](https://github.com/enderice2/rpc-bridge) in the same Wine session. Download the pinned release once:
+## Proton and Wine
+
+Windows games under Proton or Wine use a named pipe. The helper can start [rpc-bridge](https://github.com/enderice2/rpc-bridge) in that Wine session. Injection is experimental, unstable, and off by default. Ubisoft Connect games have failed to launch with it on.
 
 ```sh
 sharkord-rpc-helper --download-bridge
-```
-
-That writes `bridge.exe` next to `config.json`. You can replace the file yourself. `--download-bridge` leaves an existing file alone; add `--force` to download it again. Injection is on by default. Turn it off or on with:
-
-```sh
-sharkord-rpc-helper --no-bridge
 sharkord-rpc-helper --bridge
 ```
 
-Restart the helper after changing that flag.
+`--download-bridge` writes `bridge.exe` next to `config.json`. An existing file is left alone unless you pass `--force`. `--bridge` turns injection on, `--no-bridge` turns it off. Restart the helper after either flag.
 
-You do not need a Steam launch option when injection is on and `bridge.exe` is in place. If Proton-GE or Proton-CachyOS already started its own `bridge.exe`, the helper leaves that process alone. If injection is off, or `bridge.exe` is missing, the helper prints that once at start and does not watch Proton or Wine. GE-Proton then still needs `PROTON_DISCORD_BRIDGE=1`. If the helper starts after the game, restart the game. Proton 9, Proton 11.0, and Proton-GE can run the bridge. Wine 11.5 or newer needs Staging: that is where Wine added Unix sockets, and newer Wine also blocks the raw syscalls the bridge uses as a fallback.
+With injection off, Proton-GE and Proton-CachyOS need the Steam launch option `PROTON_DISCORD_BRIDGE=1`. If those builds already started `bridge.exe`, the helper leaves it running.
 
-If a game sends `SET_ACTIVITY` without a name, the helper looks up the application name from Discord's public application endpoint and caches it for the rest of the process.
+If the game is already running, restart it.
+
+The bridge runs on Proton 9, Proton 11.0, and Proton-GE. Wine 11.5 or newer needs Staging.
+
+If a game sends `SET_ACTIVITY` without a name, the helper looks up the application name from Discord and caches it for the rest of the process.
 
 Rebuild the helper and start it again after you update it.
 

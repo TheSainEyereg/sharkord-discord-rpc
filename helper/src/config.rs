@@ -89,7 +89,7 @@ pub fn bridge_path() -> Result<PathBuf, String> {
 }
 
 fn default_bridge() -> bool {
-    true
+    false
 }
 
 fn parse(
@@ -282,7 +282,7 @@ fn load_from(path: &Path) -> Result<Config, String> {
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Config {
             servers: Vec::new(),
-            bridge: true,
+            bridge: false,
         }),
         Err(error) => Err(format!("cannot read {}: {error}", path.display())),
     }
@@ -463,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn old_config_without_bridge_keeps_injection_on() {
+    fn old_config_without_bridge_keeps_injection_off() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -481,6 +481,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
 
         assert_eq!(loaded.servers.len(), 1);
-        assert!(loaded.bridge);
+        assert!(!loaded.bridge);
     }
 }

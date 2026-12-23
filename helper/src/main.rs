@@ -43,7 +43,7 @@ fn run() -> Result<(), String> {
             stored.bridge = enabled;
             config::save(&stored)?;
             if enabled {
-                eprintln!("Proton/Wine injection on");
+                eprintln!("Proton/Wine injection on. Experimental and unstable.");
             } else {
                 eprintln!("Proton/Wine injection off");
             }
