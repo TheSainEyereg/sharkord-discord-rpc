@@ -1,0 +1,68 @@
+name: Build plugin release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, same as manifest.json version
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  plugin:
+    if: >-
+      (github.event_name == 'release' && !startsWith(github.event.release.tag_name, 'helper-'))
+      || (github.event_name == 'workflow_dispatch' && !startsWith(inputs.tag, 'helper-'))
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun run setup
+
+      - name: Check the plugin
+        run: |
+          bun run check
+          bun run test
+
+      - name: Check the release tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          version=$(bun -p 'require("./manifest.json").version')
+          if [[ "$RELEASE_TAG" != "$version" ]]; then
+            echo "Release tag $RELEASE_TAG does not match plugin version $version." >&2
+            exit 1
+          fi
+
+      - name: Build the plugin
+        run: bun run build
+
+      - name: Prepare the plugin archive
+        id: archive
+        shell: bash
+        run: |
+          plugin=$(bun -p 'require("./manifest.json").id')
+          version=$(bun -p 'require(`./dist/${process.argv[1]}/manifest.json`).version' "$plugin")
+          archive="dist/$plugin-$version.tar.gz"
+          tar -czf "$archive" -C dist "$plugin"
+          echo "path=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Attach the plugin archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+        run: gh release upload -- "$RELEASE_TAG" "$ARCHIVE"

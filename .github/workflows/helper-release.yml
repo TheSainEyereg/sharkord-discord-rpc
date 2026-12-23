@@ -1,0 +1,63 @@
+name: Build helper release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, helper- plus helper/Cargo.toml version
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  helper:
+    if: >-
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'helper-'))
+      || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'helper-'))
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: sharkord-rpc-helper-linux-x64
+          - os: windows-2025
+            archive: sharkord-rpc-helper-windows-x64
+          - os: macos-15
+            archive: sharkord-rpc-helper-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          persist-credentials: false
+
+      - name: Check the release tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' helper/Cargo.toml | head -n 1)
+          if [[ "$RELEASE_TAG" != "helper-$version" ]]; then
+            echo "Release tag $RELEASE_TAG does not match helper version $version." >&2
+            exit 1
+          fi
+
+      - name: Build the helper
+        run: cargo test --manifest-path helper/Cargo.toml && cargo build --release --manifest-path helper/Cargo.toml
+
+      - name: Attach the helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          ARCHIVE: ${{ matrix.archive }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bin="helper/target/release/sharkord-rpc-helper.exe"
+          else
+            bin="helper/target/release/sharkord-rpc-helper"
+          fi
+          gh release upload -- "$RELEASE_TAG" "$bin#$ARCHIVE"
