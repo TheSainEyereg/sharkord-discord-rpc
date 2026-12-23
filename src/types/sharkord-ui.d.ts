@@ -1,7 +1,9 @@
 import type {
 	ButtonHTMLAttributes,
+	ComponentType,
 	InputHTMLAttributes,
 	LabelHTMLAttributes,
+	ReactElement,
 	ReactNode
 } from "react";
 
@@ -31,7 +33,22 @@ type TSettingsSectionProps = {
 	className?: string;
 };
 
+declare const Popover: (props: { children: ReactNode }) => ReactNode;
+declare const PopoverTrigger: (props: { children: ReactElement; asChild: boolean }) => ReactNode;
+declare const PopoverContent: (props: { children: ReactNode; side: "top" }) => ReactNode;
+declare const TooltipRoot: (props: { children: ReactNode; delayDuration: number; disableHoverableContent: boolean }) => ReactNode;
+declare const TooltipTrigger: (props: { children: ReactElement; asChild: boolean }) => ReactNode;
+declare const TooltipContent: (props: { children: ReactNode; className: string; sideOffset: number }) => ReactNode;
+declare const Tooltip: (props: { children: ReactElement; content: ReactNode }) => ReactNode;
+
+declare const IconButton: (props: TButtonProps & { icon: ComponentType; size: "sm" }) => ReactNode;
+
 declare const Button: (props: TButtonProps) => ReactNode;
+
+type TCardProps = { children: ReactNode; className?: string };
+
+declare const Card: (props: TCardProps) => ReactNode;
+declare const CardTitle: (props: TCardProps) => ReactNode;
 declare const Group: (props: TGroupProps) => ReactNode;
 declare const Input: (props: InputHTMLAttributes<HTMLInputElement>) => ReactNode;
 declare const Label: (props: LabelHTMLAttributes<HTMLLabelElement>) => ReactNode;
@@ -40,9 +57,19 @@ declare const Switch: (props: TSwitchProps) => ReactNode;
 
 export {
 	Button,
+	Card,
+	CardTitle,
 	Group,
+	IconButton,
 	Input,
 	Label,
+	Popover,
+	PopoverTrigger,
+	PopoverContent,
 	SettingsSection,
-	Switch
+	Switch,
+	Tooltip,
+	TooltipContent,
+	TooltipRoot,
+	TooltipTrigger
 };

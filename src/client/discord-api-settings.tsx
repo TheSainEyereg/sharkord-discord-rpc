@@ -5,18 +5,21 @@ import type { TDiscordApiSettings, TSharkord } from "../contract";
 
 const callAction = createCallAction<TSharkord>();
 
-const emptySettings = (): TDiscordApiSettings =>
-	({
+function DiscordApiSettings() {
+	const toast = useToast();
+
+	const [settings, setSettings] = useState<TDiscordApiSettings>({
 		enabled: false,
 		rateLimit: 30,
 		useProxy: false,
-		proxyUrl: ""
+		proxyUrl: "",
+		cdnEnabled: false,
+		cdnUseProxy: false
 	});
 
-const DiscordApiSettings = () => {
-	const toast = useToast();
-	const [settings, setSettings] = useState(emptySettings);
 	const [busy, setBusy] = useState(false);
+	const proxyEnabled = settings.enabled || settings.cdnEnabled;
+	const showProxyUrl = proxyEnabled && settings.useProxy;
 
 	useEffect(() => {
 		void callAction("getDiscordApiSettings", {}).then(setSettings).catch(() => {
@@ -57,9 +60,9 @@ const DiscordApiSettings = () => {
 	};
 
 	return (
-		<SettingsSection title="Discord API">
+		<SettingsSection title="Discord Proxy">
 			<Label className="w-full justify-between">
-				Allow Discord API requests through this server
+				Allow proxying Discord API requests
 				<Switch
 					checked={settings.enabled}
 					onCheckedChange={(enabled) => {
@@ -67,75 +70,83 @@ const DiscordApiSettings = () => {
 					}}
 				/>
 			</Label>
-			{settings.enabled
-				? (
-					<>
-						<Group label="Rate limit" description="Requests per helper per minute.">
-							<Input
-								type="number"
-								min={1}
-								max={600}
-								value={String(settings.rateLimit)}
-								onChange={(event) => {
-									setSettings({
-										...settings,
-										rateLimit: Number(event.target.value)
-									});
-								}}
-							/>
-						</Group>
+			<Label className="w-full justify-between">
+				Proxy Discord CDN images
+				<Switch
+					checked={settings.cdnEnabled}
+					onCheckedChange={(cdnEnabled) => {
+						setSettings({ ...settings, cdnEnabled });
+					}}
+				/>
+			</Label>
+			{settings.enabled && (
+				<Group label="Rate limit" description="API requests per helper per minute.">
+					<Input
+						type="number"
+						min={1}
+						max={600}
+						value={String(settings.rateLimit)}
+						onChange={(event) => {
+							setSettings({ ...settings, rateLimit: Number(event.target.value) });
+						}}
+					/>
+				</Group>
+			)}
+			{proxyEnabled && (
+				<Label className="w-full justify-between">
+					Use an upstream proxy
+					<Switch
+						checked={settings.useProxy}
+						onCheckedChange={(useProxy) => {
+							setSettings({ ...settings, useProxy });
+						}}
+					/>
+				</Label>
+			)}
+			{showProxyUrl && (
+				<>
+					<Group
+						label="Proxy URL"
+						description="Used for API requests and image metadata. Supports HTTP and HTTPS with optional credentials."
+					>
+						<Input
+							value={settings.proxyUrl}
+							placeholder="http://login:pass@127.0.0.1:8080"
+							onChange={(event) => {
+								setSettings({ ...settings, proxyUrl: event.target.value });
+							}}
+						/>
+					</Group>
+					{settings.cdnEnabled && (
 						<Label className="w-full justify-between">
-							Use proxy
+							Also use for CDN images
 							<Switch
-								checked={settings.useProxy}
-								onCheckedChange={(useProxy) => {
-									setSettings({ ...settings, useProxy });
+								checked={settings.cdnUseProxy}
+								onCheckedChange={(cdnUseProxy) => {
+									setSettings({ ...settings, cdnUseProxy });
 								}}
 							/>
 						</Label>
-						{settings.useProxy
-							? (
-								<Group
-									label="Proxy"
-									description="http:// or https:// URL, optionally with login and password."
-								>
-									<Input
-										value={settings.proxyUrl}
-										placeholder="http://login:pass@127.0.0.1:8080"
-										onChange={(event) => {
-											setSettings({
-												...settings,
-												proxyUrl: event.target.value
-											});
-										}}
-									/>
-								</Group>
-							)
-							: null}
-					</>
-				)
-				: null}
+					)}
+				</>
+			)}
 			<Button
 				variant="outline"
 				className="w-full"
-				disabled={busy || !settings.enabled}
-				onClick={() => {
-					void check();
-				}}
+				disabled={busy || !proxyEnabled}
+				onClick={check}
 			>
 				Check connection
 			</Button>
 			<Button
 				className="w-full"
 				disabled={busy}
-				onClick={() => {
-					void save();
-				}}
+				onClick={save}
 			>
 				Save
 			</Button>
 		</SettingsSection>
 	);
-};
+}
 
 export { DiscordApiSettings };

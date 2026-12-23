@@ -27,11 +27,26 @@ declare const useUserData: <C extends TPluginContract>() => {
 };
 
 declare const useToast: () => {
+	info(message: string): string | undefined;
 	success(message: string): string | undefined;
 	error(message: string): string | undefined;
 };
 
+declare const actions: {
+	fetchPluginRoute(pluginId: string, path: string, init?: RequestInit): Promise<Response>;
+};
+
+declare const usePush: <C extends { push: unknown }>(handler: (data: C["push"]) => void) => void;
+
+declare const useStoreSelector: <T>(selector: (state: { ownUserId: number | undefined }) => T) => T;
+
+declare const useClientEvent: (event: "connection:restored", handler: () => void) => void;
+
 export {
+	actions,
+	useClientEvent,
+	usePush,
+	useStoreSelector,
 	createCallAction,
 	useToast,
 	useUserData

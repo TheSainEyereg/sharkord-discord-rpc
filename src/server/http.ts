@@ -37,7 +37,7 @@ const bearerToken = (req: IncomingMessage): string | undefined => {
 };
 
 const sendJson = (res: ServerResponse, status: number, body: unknown) => {
-	res.writeHead(status, { "Content-Type": "application/json" });
+	res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
 	res.end(JSON.stringify(body));
 };
 

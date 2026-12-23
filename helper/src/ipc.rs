@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use interprocess::local_socket::prelude::*;
 #[cfg(unix)]
@@ -18,27 +18,60 @@ use crate::detect;
 use crate::discord::Discord;
 use crate::frame::{read_frame, write_frame, OP_CLOSE, OP_FRAME, OP_HANDSHAKE, OP_PING, OP_PONG};
 
+// Serialize each complete frame while the same stream blocks on reads.
+struct Writer {
+    stream: Stream,
+    lock: Mutex<()>,
+}
+
+impl Writer {
+    fn send(&self, opcode: u32, payload: &[u8]) -> io::Result<()> {
+        let _guard = self.lock.lock().unwrap();
+        write_frame(&mut &self.stream, opcode, payload)
+    }
+}
+
+struct Client {
+    app: String,
+    writer: Arc<Writer>,
+    events: HashSet<String>,
+    offers: Vec<Offer>,
+}
+
+struct Offer {
+    server: usize,
+    id: String,
+    user: String,
+    invite: bool,
+    received: Instant,
+}
+
+#[derive(Default)]
 pub(crate) struct Live {
+    clients: HashMap<u64, Client>,
     activities: HashMap<u64, Value>,
     pub scanned: HashMap<String, Value>,
 }
 
 pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
     let listener = bind_first()?;
-    let live = Arc::new(Mutex::new(Live {
-        activities: HashMap::new(),
-        scanned: HashMap::new(),
-    }));
+    let live = Arc::new(Mutex::new(Live::default()));
     let next_id = Arc::new(Mutex::new(1u64));
 
     {
         let api = api.clone();
         thread::spawn(move || loop {
-            thread::sleep(Duration::from_secs(15));
             if let Err(error) = api.ping() {
                 eprintln!("ping failed: {error}");
             }
+            thread::sleep(Duration::from_secs(15));
         });
+    }
+
+    for server in 0..api.server_count() {
+        let api = api.clone();
+        let live = Arc::clone(&live);
+        thread::spawn(move || poll_events(&api, &live, server));
     }
 
     detect::start(api.clone(), discord.clone(), Arc::clone(&live));
@@ -59,9 +92,12 @@ pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
                         *counter += 1;
                         id
                     };
-                    if let Err(error) = handle_client(stream, api, discord, live, id) {
+                    if let Err(error) =
+                        handle_client(stream, api.clone(), discord, live.clone(), id)
+                    {
                         eprintln!("rpc client ended: {error}");
                     }
+                    clear_if_owner(&api, &live, id);
                 });
             }
             Err(error) => eprintln!("accept failed: {error}"),
@@ -94,8 +130,22 @@ fn handle_client(
         .unwrap_or("0")
         .to_string();
 
+    let writer = Arc::new(Writer {
+        stream,
+        lock: Mutex::new(()),
+    });
+    let mut reader = &writer.stream;
+    live.lock().unwrap().clients.insert(
+        id,
+        Client {
+            app: client_id.clone(),
+            writer: writer.clone(),
+            events: HashSet::new(),
+            offers: Vec::new(),
+        },
+    );
     send_json(
-        &mut stream,
+        &writer,
         OP_FRAME,
         json!({
             "cmd": "DISPATCH",
@@ -119,20 +169,20 @@ fn handle_client(
     )?;
 
     loop {
-        let (opcode, payload) = match read_frame(&mut stream) {
+        let (opcode, payload) = match read_frame(&mut reader) {
             Ok(frame) => frame,
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
             Err(error) => return Err(error),
         };
 
         match opcode {
-            OP_PING => write_frame(&mut stream, OP_PONG, &payload)?,
+            OP_PING => writer.send(OP_PONG, &payload)?,
             OP_PONG => {}
             OP_CLOSE => break,
             OP_FRAME => {
                 let message: Value = serde_json::from_slice(&payload)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                handle_command(&mut stream, &api, &discord, &live, id, &client_id, message)?;
+                handle_command(&writer, &api, &discord, &live, id, &client_id, message)?;
             }
             other => {
                 return Err(io::Error::new(
@@ -143,12 +193,11 @@ fn handle_client(
         }
     }
 
-    clear_if_owner(&api, &live, id);
     Ok(())
 }
 
 fn handle_command(
-    stream: &mut Stream,
+    stream: &Writer,
     api: &Api,
     discord: &Discord,
     live: &Arc<Mutex<Live>>,
@@ -212,21 +261,72 @@ fn handle_command(
                 }),
             )
         }
-        "SUBSCRIBE" | "UNSUBSCRIBE" => send_json(
-            stream,
-            OP_FRAME,
-            json!({
-                "cmd": cmd,
-                "data": null,
-                "evt": message.get("evt").cloned().unwrap_or(Value::Null),
-                "nonce": nonce
-            }),
-        ),
+        "SEND_ACTIVITY_JOIN_INVITE"
+        | "CLOSE_ACTIVITY_REQUEST"
+        | "CLOSE_ACTIVITY_JOIN_REQUEST"
+        | "ACCEPT_ACTIVITY_INVITE" => {
+            let invite = cmd == "ACCEPT_ACTIVITY_INVITE";
+            let user = message.pointer("/args/user_id").and_then(Value::as_str);
+            let offer = {
+                let mut state = live.lock().unwrap();
+                let client = state.clients.get_mut(&id).unwrap();
+                client
+                    .offers
+                    .iter()
+                    .position(|o| {
+                        o.invite == invite
+                            && Some(o.user.as_str()) == user
+                            && o.received.elapsed() < Duration::from_secs(90)
+                    })
+                    .map(|index| client.offers.remove(index))
+            };
+            let Some(offer) = offer else {
+                return send_error(stream, nonce, 4000, "no pending request");
+            };
+            let accept = matches!(cmd, "SEND_ACTIVITY_JOIN_INVITE" | "ACCEPT_ACTIVITY_INVITE");
+            let result = api.session_request(
+                offer.server,
+                "answer",
+                json!({ "id": offer.id, "applicationId": client_id, "accept": accept }),
+            );
+            if !matches!(
+                result.as_ref().ok().and_then(|res| res["status"].as_str()),
+                Some("queued" | "declined")
+            ) {
+                return send_error(stream, nonce, 4000, "request unavailable");
+            }
+            send_json(
+                stream,
+                OP_FRAME,
+                json!({"cmd":cmd, "evt":null, "nonce":nonce, "data":null}),
+            )
+        }
+        "SUBSCRIBE" | "UNSUBSCRIBE" => {
+            if let Some(evt) = message["evt"].as_str().filter(|evt| supported_event(evt)) {
+                let mut state = live.lock().unwrap();
+                let client = state.clients.get_mut(&id).unwrap();
+                if cmd == "SUBSCRIBE" {
+                    client.events.insert(evt.to_string());
+                } else {
+                    client.events.remove(evt);
+                }
+            }
+            send_json(
+                stream,
+                OP_FRAME,
+                json!({
+                    "cmd": cmd,
+                    "data": null,
+                    "evt": message.get("evt").cloned().unwrap_or(Value::Null),
+                    "nonce": nonce
+                }),
+            )
+        }
         _ => send_error(stream, nonce, 4002, "unknown command"),
     }
 }
 
-fn send_error(stream: &mut Stream, nonce: Value, code: i64, message: &str) -> io::Result<()> {
+fn send_error(stream: &Writer, nonce: Value, code: i64, message: &str) -> io::Result<()> {
     send_json(
         stream,
         OP_FRAME,
@@ -239,10 +339,10 @@ fn send_error(stream: &mut Stream, nonce: Value, code: i64, message: &str) -> io
     )
 }
 
-fn send_json(stream: &mut Stream, opcode: u32, value: Value) -> io::Result<()> {
+fn send_json(stream: &Writer, opcode: u32, value: Value) -> io::Result<()> {
     let payload = serde_json::to_vec(&value)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    write_frame(stream, opcode, &payload)
+    stream.send(opcode, &payload)
 }
 
 pub(crate) fn activity_list(live: &Live) -> Vec<Value> {
@@ -287,6 +387,7 @@ fn normalized_name(name: &str) -> String {
 fn clear_if_owner(api: &Api, live: &Arc<Mutex<Live>>, id: u64) {
     let snapshot = {
         let mut state = live.lock().unwrap_or_else(|error| error.into_inner());
+        state.clients.remove(&id);
         if state.activities.remove(&id).is_none() {
             return;
         }
@@ -357,17 +458,193 @@ fn reclaim_stale_socket(path: &std::path::Path) -> io::Result<()> {
     }
 }
 
+fn supported_event(event: &str) -> bool {
+    matches!(
+        event,
+        "ACTIVITY_JOIN" | "ACTIVITY_SPECTATE" | "ACTIVITY_JOIN_REQUEST" | "ACTIVITY_INVITE"
+    )
+}
+
+fn poll_events(api: &Api, live: &Mutex<Live>, server: usize) {
+    let mut ack: Option<String> = None;
+    loop {
+        let subscriptions: Vec<_> = {
+            let state = live.lock().unwrap();
+            state
+                .clients
+                .values()
+                .flat_map(|client| {
+                    client
+                        .events
+                        .iter()
+                        .map(|event| json!({"applicationId": client.app, "event": event}))
+                })
+                .collect()
+        };
+        if subscriptions.is_empty() && ack.is_none() {
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        match api.session_request(
+            server,
+            "events",
+            json!({"subscriptions": subscriptions, "ack":ack}),
+        ) {
+            Ok(reply) => {
+                ack = None;
+                let event = &reply["event"];
+                if !event.is_null() {
+                    if dispatch_event(live, server, api.server_count(), event) {
+                        ack = event["receipt"].as_str().map(str::to_owned);
+                    } else {
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                }
+            }
+            Err(_) => thread::sleep(Duration::from_secs(5)),
+        }
+    }
+}
+
+fn dispatch_event(live: &Mutex<Live>, server: usize, server_count: usize, event: &Value) -> bool {
+    let (Some(app), Some(evt), Some(id)) = (
+        event["applicationId"].as_str(),
+        event["event"].as_str(),
+        event["id"].as_str(),
+    ) else {
+        return false;
+    };
+    if !supported_event(evt) {
+        return false;
+    }
+    let mut data = event["data"].clone();
+    let writer = {
+        let mut state = live.lock().unwrap();
+        let Some(client) = state
+            .clients
+            .values_mut()
+            .find(|c| c.app == app && c.events.contains(evt))
+        else {
+            return false;
+        };
+        if matches!(evt, "ACTIVITY_JOIN_REQUEST" | "ACTIVITY_INVITE") {
+            // Game replies identify the requester by user_id alone. Sharkord IDs are server-local.
+            let Some(user) = data["user"]["id"]
+                .as_str()
+                .and_then(|id| id.parse::<u64>().ok())
+                .and_then(|id| id.checked_mul(server_count as u64))
+                .and_then(|id| id.checked_add(server as u64))
+            else {
+                return false;
+            };
+            let user = user.to_string();
+            data["user"]["id"] = json!(user);
+            client.offers.retain(|o| {
+                o.received.elapsed() < Duration::from_secs(90)
+                    && !(o.server == server
+                        && o.user == user
+                        && o.invite == (evt == "ACTIVITY_INVITE"))
+            });
+            if client.offers.len() >= 32 {
+                client.offers.remove(0);
+            }
+            client.offers.push(Offer {
+                server,
+                id: id.to_string(),
+                user,
+                invite: evt == "ACTIVITY_INVITE",
+                received: Instant::now(),
+            });
+        } else if !data["secret"].is_string() {
+            return false;
+        }
+        client.writer.clone()
+    };
+    send_json(
+        &writer,
+        OP_FRAME,
+        json!({"cmd":"DISPATCH","evt":evt,"data":data}),
+    )
+    .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(unix)]
+    #[test]
+    fn only_a_matching_subscription_receives_the_dispatch() {
+        let path = std::env::temp_dir().join(format!("sharkord-rpc-test-{}", std::process::id()));
+        let name = path.to_fs_name::<GenericFilePath>().unwrap();
+        let listener = ListenerOptions::new()
+            .name(name.clone())
+            .create_sync()
+            .unwrap();
+        let mut game = Stream::connect(name).unwrap();
+        let writer = Arc::new(Writer {
+            stream: listener.accept().unwrap(),
+            lock: Mutex::new(()),
+        });
+        let live = Mutex::new(Live::default());
+        live.lock().unwrap().clients.insert(
+            1,
+            Client {
+                app: "123".into(),
+                writer,
+                events: HashSet::from(["ACTIVITY_JOIN".into()]),
+                offers: Vec::new(),
+            },
+        );
+
+        let mut event = json!({
+            "applicationId": "456", "event": "ACTIVITY_JOIN", "id": "1",
+            "data": { "secret": "test" }
+        });
+        assert!(!dispatch_event(&live, 0, 1, &event));
+        event["applicationId"] = json!("123");
+        event["event"] = json!("ACTIVITY_SPECTATE");
+        assert!(!dispatch_event(&live, 0, 1, &event));
+        event["event"] = json!("ACTIVITY_JOIN");
+        assert!(dispatch_event(&live, 0, 1, &event));
+        let (op, payload) = read_frame(&mut game).unwrap();
+        assert_eq!(op, OP_FRAME);
+        let frame: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(
+            frame,
+            json!({"cmd":"DISPATCH", "evt":"ACTIVITY_JOIN", "data":{"secret":"test"}})
+        );
+
+        live.lock()
+            .unwrap()
+            .clients
+            .get_mut(&1)
+            .unwrap()
+            .events
+            .clear();
+        assert!(!dispatch_event(&live, 0, 1, &event));
+
+        live.lock()
+            .unwrap()
+            .clients
+            .get_mut(&1)
+            .unwrap()
+            .events
+            .insert("ACTIVITY_JOIN_REQUEST".into());
+        event["event"] = json!("ACTIVITY_JOIN_REQUEST");
+        event["data"] = json!({"user":{"id":"7","username":"Player"}});
+        for server in 0..2 {
+            assert!(dispatch_event(&live, server, 2, &event));
+            let (_, payload) = read_frame(&mut game).unwrap();
+            let frame: Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(frame["data"]["user"]["id"], (14 + server).to_string());
+        }
+    }
+
     #[test]
     fn rpc_hides_scanned_game_with_the_same_name() {
-        let mut live = Live {
-            activities: HashMap::new(),
-            scanned: HashMap::new(),
-        };
+        let mut live = Live::default();
         live.activities.insert(
             1,
             json!({
@@ -391,10 +668,7 @@ mod tests {
 
     #[test]
     fn rpc_hides_scanned_game_when_punctuation_differs() {
-        let mut live = Live {
-            activities: HashMap::new(),
-            scanned: HashMap::new(),
-        };
+        let mut live = Live::default();
         live.activities.insert(
             1,
             json!({
