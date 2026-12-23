@@ -24,25 +24,37 @@ struct Watch {
 }
 
 pub fn start(enabled: bool) {
+    if !enabled {
+        eprintln!(
+            "Proton/Wine bridge is off. Use --bridge, or PROTON_DISCORD_BRIDGE=1 on GE-Proton."
+        );
+        return;
+    }
+
+    let bridge = match config::bridge_path() {
+        Ok(path) if path.is_file() => path,
+        _ => {
+            eprintln!("bridge.exe is missing. Download it with --download-bridge.");
+            return;
+        }
+    };
+
     thread::spawn(move || {
-        if let Err(error) = watch(enabled) {
+        if let Err(error) = watch(bridge) {
             eprintln!("proton bridge watcher failed: {error}");
         }
     });
 }
 
-fn watch(enabled: bool) -> Result<(), String> {
+fn watch(bridge: PathBuf) -> Result<(), String> {
     let mut children: HashMap<String, Watch> = HashMap::new();
     let mut failed_at: HashMap<String, Instant> = HashMap::new();
     let mut warned_late: HashSet<String> = HashSet::new();
-    let mut warned_disabled = false;
-    let mut warned_missing = false;
     let mut first_scan = true;
 
     loop {
         let prefixes = scan_prefixes();
         let live: HashSet<String> = prefixes.iter().map(|prefix| prefix.path.clone()).collect();
-        let bridge = config::bridge_path().ok().filter(|path| path.is_file());
 
         let mut exited = Vec::new();
         children.retain(|path, watch| {
@@ -66,66 +78,47 @@ fn watch(enabled: bool) -> Result<(), String> {
         failed_at.retain(|path, _| live.contains(path));
         warned_late.retain(|path| live.contains(path));
 
-        if !prefixes.is_empty() && !enabled && !warned_disabled {
-            eprintln!(
-                "Proton/Wine injection is off. For GE-Proton or Proton-CachyOS set PROTON_DISCORD_BRIDGE=1, or run sharkord-rpc-helper --download-bridge and sharkord-rpc-helper --bridge."
-            );
-            warned_disabled = true;
-        }
+        for prefix in &prefixes {
+            if first_scan
+                && !prefix.foreign_bridge
+                && !prefix.our_bridge
+                && warned_late.insert(prefix.path.clone())
+            {
+                eprintln!(
+                    "Proton/Wine already running in {}. Restart the game.",
+                    prefix.path
+                );
+            }
 
-        if enabled && !prefixes.is_empty() && bridge.is_none() && !warned_missing {
-            eprintln!("bridge.exe is missing. Run sharkord-rpc-helper --download-bridge.");
-            warned_missing = true;
-        }
+            if children.contains_key(&prefix.path) || prefix.our_bridge || prefix.foreign_bridge {
+                continue;
+            }
 
-        if enabled {
-            if let Some(bridge) = bridge.as_deref() {
-                for prefix in &prefixes {
-                    if first_scan
-                        && !prefix.foreign_bridge
-                        && !prefix.our_bridge
-                        && warned_late.insert(prefix.path.clone())
-                    {
-                        eprintln!(
-                            "A Proton or Wine game is already running in {}. Restart the game after the helper starts the bridge.",
-                            prefix.path
-                        );
-                    }
+            if failed_at
+                .get(&prefix.path)
+                .is_some_and(|failed| failed.elapsed() < RETRY_DELAY)
+            {
+                continue;
+            }
 
-                    if children.contains_key(&prefix.path)
-                        || prefix.our_bridge
-                        || prefix.foreign_bridge
-                    {
-                        continue;
-                    }
-
-                    if failed_at
-                        .get(&prefix.path)
-                        .is_some_and(|failed| failed.elapsed() < RETRY_DELAY)
-                    {
-                        continue;
-                    }
-
-                    match spawn_bridge(prefix, bridge) {
-                        Ok(mut child) => {
-                            thread::sleep(Duration::from_millis(150));
-                            match child.try_wait() {
-                                Ok(Some(_)) => {
-                                    eprintln!("Wine bridge exited for {}", prefix.path);
-                                    failed_at.insert(prefix.path.clone(), Instant::now());
-                                }
-                                _ => {
-                                    eprintln!("started Wine bridge for {}", prefix.path);
-                                    failed_at.remove(&prefix.path);
-                                    children.insert(prefix.path.clone(), Watch { child });
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            eprintln!("wine bridge failed for {}: {error}", prefix.path);
+            match spawn_bridge(prefix, &bridge) {
+                Ok(mut child) => {
+                    thread::sleep(Duration::from_millis(150));
+                    match child.try_wait() {
+                        Ok(Some(_)) => {
+                            eprintln!("Wine bridge exited for {}", prefix.path);
                             failed_at.insert(prefix.path.clone(), Instant::now());
                         }
+                        _ => {
+                            eprintln!("started Wine bridge for {}", prefix.path);
+                            failed_at.remove(&prefix.path);
+                            children.insert(prefix.path.clone(), Watch { child });
+                        }
                     }
+                }
+                Err(error) => {
+                    eprintln!("wine bridge failed for {}: {error}", prefix.path);
+                    failed_at.insert(prefix.path.clone(), Instant::now());
                 }
             }
         }

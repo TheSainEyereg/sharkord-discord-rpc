@@ -58,7 +58,7 @@ sharkord-rpc-helper --bridge
 
 Restart the helper after changing that flag.
 
-You do not need a Steam launch option when injection is on and `bridge.exe` is in place. If Proton-GE or Proton-CachyOS already started its own `bridge.exe`, the helper leaves that process alone. If injection is off and a Proton or Wine game is running, GE-Proton and Proton-CachyOS still need `PROTON_DISCORD_BRIDGE=1`, or you can download the bridge and turn injection back on. If the helper starts after the game, restart the game. Proton 9, Proton 11.0, and Proton-GE can run the bridge. Wine 11.5 or newer needs Staging: that is where Wine added Unix sockets, and newer Wine also blocks the raw syscalls the bridge uses as a fallback.
+You do not need a Steam launch option when injection is on and `bridge.exe` is in place. If Proton-GE or Proton-CachyOS already started its own `bridge.exe`, the helper leaves that process alone. If injection is off, or `bridge.exe` is missing, the helper prints that once at start and does not watch Proton or Wine. GE-Proton then still needs `PROTON_DISCORD_BRIDGE=1`. If the helper starts after the game, restart the game. Proton 9, Proton 11.0, and Proton-GE can run the bridge. Wine 11.5 or newer needs Staging: that is where Wine added Unix sockets, and newer Wine also blocks the raw syscalls the bridge uses as a fallback.
 
 If a game sends `SET_ACTIVITY` without a name, the helper looks up the application name from Discord's public application endpoint and caches it for the rest of the process.
 
