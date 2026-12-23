@@ -6,7 +6,7 @@ This crate is `sharkord-rpc-helper`: a local Discord IPC stand-in for the plugin
 
 Never:
 
-- Call Discord’s network, gateway, Spotify, or overlay APIs
+- Call Discord gateway, Spotify, or overlay APIs
 - Start Sharkord
 - Add a crate unless the task needs it
 - Log join/spectate secrets or tokens

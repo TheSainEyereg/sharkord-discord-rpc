@@ -1,0 +1,86 @@
+type TActivityTimestamps = {
+	start?: number;
+	end?: number;
+};
+
+type TActivityParty = {
+	id?: string;
+	size?: [number, number];
+};
+
+type TActivityAssets = {
+	large_image?: string;
+	large_text?: string;
+	large_url?: string;
+	small_image?: string;
+	small_text?: string;
+	small_url?: string;
+	invite_cover_image?: string;
+};
+
+type TActivitySecrets = {
+	join?: string;
+	spectate?: string;
+	match?: string;
+};
+
+type TActivityButton = {
+	label: string;
+	url: string;
+};
+
+/** Gateway-shaped activity. Timestamps are Unix milliseconds. */
+type TActivity = {
+	name: string;
+	type: number;
+	created_at: number;
+	application_id?: string;
+	status_display_type?: number;
+	details?: string;
+	details_url?: string;
+	state?: string;
+	state_url?: string;
+	timestamps?: TActivityTimestamps;
+	party?: TActivityParty;
+	assets?: TActivityAssets;
+	secrets?: TActivitySecrets;
+	instance?: boolean;
+	flags?: number;
+	buttons?: TActivityButton[];
+	supported_platforms?: string[];
+};
+
+type TPresenceUpdate = {
+	activities: TActivity[];
+};
+
+type TUserData = {
+	helperToken?: string;
+};
+
+type TPresencePush = {
+	userId: number;
+	activities: TActivity[];
+};
+
+type TSharkord = {
+	actions: {
+		linkHelper: { payload: Record<string, never>; response: { token: string } };
+		unlinkHelper: { payload: Record<string, never>; response: { linked: boolean } };
+	};
+	userData: TUserData;
+	push: TPresencePush;
+};
+
+export type {
+	TActivity,
+	TActivityAssets,
+	TActivityButton,
+	TActivityParty,
+	TActivitySecrets,
+	TActivityTimestamps,
+	TPresencePush,
+	TPresenceUpdate,
+	TSharkord,
+	TUserData
+};

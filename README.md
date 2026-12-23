@@ -25,7 +25,7 @@ You need a Rust toolchain (1.80 or later).
 cargo build --release --manifest-path helper/Cargo.toml
 ```
 
-Run `helper/target/release/sharkord-rpc-helper` on the same machine as the game. Stop the official Discord desktop client if it is using the local RPC socket.
+Run `helper/target/release/sharkord-rpc-helper` on the same machine as the game. Stop the official Discord desktop client if it is using the local RPC socket. See [helper/README.md](helper/README.md) for pairing, saved servers, and how the helper talks to games.
 
 ## Compatibility
 
@@ -37,12 +37,12 @@ How activity is obtained.
 
 | | Discord | Plugin | |
 | --- | --- | --- | --- |
-| IPC `discord-ipc-0` … `9` | ✅ | 🚧 | |
-| Handshake (`v`, `client_id`) + `READY` | ✅ | 🚧 | |
-| Frames (JSON commands) | ✅ | 🚧 | |
-| Close / ping / pong | ✅ | 🚧 | |
-| 8-byte little-endian header, max 64 KiB | ✅ | 🚧 | |
-| Several games at once | ✅ | 🚧 | |
+| IPC `discord-ipc-0` … `9` | ✅ | ✅ | |
+| Handshake (`v`, `client_id`) + `READY` | ✅ | ✅ | |
+| Frames (JSON commands) | ✅ | ✅ | |
+| Close / ping / pong | ✅ | ✅ | |
+| 8-byte little-endian header, max 64 KiB | ✅ | ✅ | |
+| Several games at once | ✅ | ✅ | |
 | WebSocket RPC 6463–6472 (deprecated) | ✅ | 🚫 | Official docs: deprecated, private beta / Origin. Games use IPC. |
 | Process scan (DetectableDB / Steam AppID) | ✅ | 🚫 | Not RPC. Helper only listens for games that already speak IPC. |
 | Registered Games (user-picked exe) | ✅ | 🚫 | Same: process detection, not a socket. |
@@ -53,15 +53,15 @@ How activity is obtained.
 
 | | Discord | Plugin | |
 | --- | --- | --- | --- |
-| Name / `type` | ✅ | 🚧 | |
-| `status_display_type` | ✅ | 🚧 | |
-| `details`, `state` (+ URLs) | ✅ | 🚧 | |
-| Timestamps | ✅ | 🚧 | |
-| Large / small assets (portal keys, `mp:` / URLs) | ✅ | 🚧 | |
-| `invite_cover_image` | ✅ | 🚧 | |
-| Party size | ✅ | 🚧 | |
-| Buttons (max 2) | ✅ | 🚧 | |
-| `instance`, `flags`, `supported_platforms` | ✅ | 🚧 | |
+| Name / `type` | ✅ | ✅ | |
+| `status_display_type` | ✅ | ✅ | |
+| `details`, `state` (+ URLs) | ✅ | ✅ | |
+| Timestamps | ✅ | ✅ | |
+| Large / small assets (portal keys, `mp:` / URLs) | ✅ | ✅ | |
+| `invite_cover_image` | ✅ | ✅ | |
+| Party size | ✅ | ✅ | |
+| Buttons (max 2) | ✅ | ✅ | |
+| `instance`, `flags`, `supported_platforms` | ✅ | ✅ | |
 | Streaming `url` | ✅ | 🚫 | `SET_ACTIVITY` has no Streaming type (`url` is gateway-only). |
 | Custom `emoji` | ✅ | 🚫 | Custom status, not game RPC. |
 
