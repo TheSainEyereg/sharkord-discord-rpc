@@ -443,10 +443,10 @@ async function onLoad(ctx: TPluginCtx) {
 		name: "linkHelper",
 		async executes(actionCtx) {
 			const token = newToken();
-			const previous = (await ctx.userData.get(actionCtx.userId)).helperToken;
+			const data = await ctx.userData.get(actionCtx.userId);
 
-			await ctx.userData.set(actionCtx.userId, { helperToken: token });
-			rememberToken(actionCtx.userId, token, previous);
+			await ctx.userData.set(actionCtx.userId, { ...data, helperToken: token });
+			rememberToken(actionCtx.userId, token, data.helperToken);
 			cancelSessions(actionCtx.userId, ctx.push.toUser);
 
 			if (presence.delete(actionCtx.userId))
@@ -459,10 +459,10 @@ async function onLoad(ctx: TPluginCtx) {
 	ctx.actions.register({
 		name: "unlinkHelper",
 		async executes(actionCtx) {
-			const previous = (await ctx.userData.get(actionCtx.userId)).helperToken;
+			const data = await ctx.userData.get(actionCtx.userId);
 
-			await ctx.userData.set(actionCtx.userId, {});
-			rememberToken(actionCtx.userId, undefined, previous);
+			await ctx.userData.set(actionCtx.userId, { ...data, helperToken: undefined });
+			rememberToken(actionCtx.userId, undefined, data.helperToken);
 			cancelSessions(actionCtx.userId, ctx.push.toUser);
 			presence.delete(actionCtx.userId);
 			publish(ctx, actionCtx.userId, []);

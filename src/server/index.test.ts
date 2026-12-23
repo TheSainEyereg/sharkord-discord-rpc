@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { expect, spyOn, test } from "bun:test";
+import type { TUserData } from "../contract";
 import { onLoad, onUnload, presence, tokens, type TPluginCtx } from "./index";
 
 const mockCtx = () => {
@@ -13,7 +14,7 @@ const mockCtx = () => {
 	) => unknown>();
 
 	const actions = new Map<string, (ctx: { userId: number }, payload?: unknown) => Promise<unknown>>();
-	const store = new Map<number, { helperToken?: string }>();
+	const store = new Map<number, TUserData>();
 	const storage = new Map<string, unknown>();
 	const errors: string[] = [];
 	const pushes: unknown[] = [];
@@ -76,10 +77,10 @@ const mockCtx = () => {
 			async get(userId: number) {
 				return store.get(userId) ?? {};
 			},
-			async set(userId: number, data: { helperToken?: string }) {
+			async set(userId: number, data: TUserData) {
 				store.set(userId, data);
 			},
-			async update(userId: number, updater: (current: { helperToken?: string }) => { helperToken?: string }) {
+			async update(userId: number, updater: (current: TUserData) => TUserData) {
 				const next = updater(store.get(userId) ?? {});
 
 				store.set(userId, next);
@@ -189,6 +190,25 @@ test("linkHelper stores a token the helper can present", async () => {
 
 	onUnload();
 	expect(presence.size).toBe(0);
+});
+
+test("linking and unlinking the helper preserve the UI patch preference", async () => {
+	const mock = mockCtx();
+
+	mock.store.set(7, { enableUiPatches: true });
+	await onLoad(mock.ctx as TPluginCtx);
+
+	try {
+		await mock.actions.get("linkHelper")!({ userId: 7 });
+		expect(mock.store.get(7)?.enableUiPatches).toBe(true);
+		expect(mock.store.get(7)?.helperToken).toBeDefined();
+
+		await mock.actions.get("unlinkHelper")!({ userId: 7 });
+		expect(mock.store.get(7)?.enableUiPatches).toBe(true);
+		expect(mock.store.get(7)?.helperToken).toBeUndefined();
+	} finally {
+		onUnload();
+	}
 });
 
 test("POST /activity stores a gateway update and logs who sent it", async () => {

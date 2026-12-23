@@ -1,12 +1,14 @@
-import { actions, useClientEvent, usePush, useStoreSelector, useToast } from "@sharkord/plugin-sdk/client";
-import { TooltipContent, TooltipRoot, TooltipTrigger } from "@sharkord/ui";
+import { actions, useClientEvent, usePush, useStoreSelector, useToast, useUserData } from "@sharkord/plugin-sdk/client";
+import { Button, Popover, PopoverContent, PopoverTrigger, TooltipContent, TooltipRoot, TooltipTrigger } from "@sharkord/ui";
 import { useCallback, useEffect, useReducer } from "react";
 import { createPortal } from "react-dom";
 import type { TPresencePush, TPublicPush, TSessionNotice, TSharkord } from "../contract";
 import { ActivityCard, ActivityHint, ActivityIcon } from "./activity-card";
-import { shortLabel, snapshot, updatePresence } from "./display";
+import { shortLabel, snapshot, updatePresence, type PublicActivity } from "./display";
 import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
+import { usePanelPatch } from "./ui-patches";
+import patchStyles from "./ui-patches.css" with { type: "text" };
 import styles from "./presence.css" with { type: "text" };
 
 type Slot = { userId: number; kind: "short" | "voice" | "control" | "badge" | "profile" | "hint" | "actions" | "inbox" };
@@ -30,7 +32,7 @@ function Target({ userId, kind }: Slot) {
 		};
 	}, [userId, kind]);
 
-	if (kind === "profile" || kind === "hint" || kind === "actions" || kind === "inbox")
+	if (kind === "control" || kind === "profile" || kind === "hint" || kind === "actions" || kind === "inbox")
 		return <div ref={attach} style={{ display: "contents" }} />;
 
 	// Keep the trigger in the row's React tree so clicks reach Sharkord's popover.
@@ -54,67 +56,47 @@ export const ShortActivity = ({ userId }: { userId: number }) =>
 export const VoiceIcon = ({ userId }: { userId: number }) =>
 	<Target userId={userId} kind="voice" />;
 
-const userPanel = (anchor: HTMLElement) =>
-	anchor.parentElement?.querySelector<HTMLElement>(":scope > [data-slot='popover-trigger']") ?? null;
+export const ControlIcon = ({ userId }: { userId: number }) =>
+	<Target userId={userId} kind="control" />;
 
-const ownHost = (panel: HTMLElement) => {
-	const statusRow = panel.querySelector(":scope > .flex-col > div");
-	let status = statusRow?.querySelector<HTMLElement>(":scope > [data-rpc-status]");
-	let logo = panel.querySelector<HTMLElement>(":scope > [data-rpc-logo]");
+function PatchedControl({ anchor, activity }: { anchor: HTMLElement; activity: PublicActivity }) {
+	const { status, logo } = usePanelPatch(anchor);
+	const label = shortLabel(activity);
 
-	if (statusRow && !status) {
-		status = document.createElement("span");
-		status.dataset.rpcStatus = "";
-		status.className = "rpc-own-status";
-		statusRow.appendChild(status);
-	}
+	return (
+		<>
+			{createPortal(label, status)}
+			{createPortal(<span className="rpc-icon"><ActivityIcon activity={activity} /></span>, logo)}
+		</>
+	);
+}
 
-	if (!logo) {
-		logo = document.createElement("span");
-		logo.dataset.rpcLogo = "";
-		logo.className = "rpc-own-logo";
-		panel.appendChild(logo);
-	}
+function ActivityMenu({ activities }: { activities: PublicActivity[] }) {
+	const [first] = activities;
+	const label = "Activities";
 
-	return status && logo ? { status, logo } : null;
-};
-
-const clearOwnHost = (panel: HTMLElement | null) => {
-	panel?.querySelector("[data-rpc-status]")?.remove();
-	panel?.querySelector("[data-rpc-logo]")?.remove();
-};
-
-export const ControlIcon = ({ userId }: { userId: number }) => {
-	const attach = useCallback((node: HTMLElement | null) => {
-		if (!node)
-			return;
-
-		targets.set(node, { userId, kind: "control", key: String(nextTarget++) });
-
-		const panel = userPanel(node);
-
-		const observer = new MutationObserver(() => {
-			const host = userPanel(node);
-
-			if (host && !host.querySelector("[data-rpc-logo]") && snapshot.get(userId)?.length)
-				redraw?.();
-		});
-
-		if (panel)
-			observer.observe(panel, { childList: true, subtree: true });
-
-		redraw?.();
-
-		return () => {
-			observer.disconnect();
-			clearOwnHost(userPanel(node));
-			targets.delete(node);
-			redraw?.();
-		};
-	}, [userId]);
-
-	return <span ref={attach} className="rpc-control-anchor" />;
-};
+	return (
+		<Popover>
+			<PopoverTrigger asChild>
+				<Button
+					type="button"
+					variant="ghost"
+					size="icon"
+					className="rpc-control h-8 w-8 hover:bg-muted/50 pointer-coarse:size-10 text-muted-foreground hover:text-foreground"
+					title={label}
+					aria-label={label}
+				>
+					<span className="rpc-icon"><ActivityIcon activity={first} /></span>
+				</Button>
+			</PopoverTrigger>
+			<PopoverContent side="top">
+				<strong>{label}</strong>
+				{activities.map((activity, index) =>
+					<ActivityCard key={activityKey(activity, index)} activity={activity} own />)}
+			</PopoverContent>
+		</Popover>
+	);
+}
 
 export const VoiceBadge = ({ userId }: { userId: number }) =>
 	<Target userId={userId} kind="badge" />;
@@ -127,6 +109,11 @@ export const UserActions = ({ userId }: { userId: number }) =>
 
 export const Profile = ({ userId }: { userId: number }) =>
 	<Target userId={userId} kind="profile" />;
+
+// An application can publish multiple activities without a unique ID.
+function activityKey(activity: PublicActivity, position: number) {
+	return `${activity.application_id ?? activity.name}-${position}`;
+}
 
 let sessions: TSessionNotice[] = [];
 
@@ -151,9 +138,8 @@ function content({ userId, kind }: Slot, ownUserId?: number) {
 	if (kind === "profile") {
 		const cards = [];
 
-		// The same application can publish more than one activity without a unique ID.
 		for (const [position, activity] of activities.entries()) {
-			const key = `${activity.application_id ?? activity.name}-${position}`;
+			const key = activityKey(activity, position);
 
 			cards.push(<ActivityCard key={key} activity={activity} own={own} sessionUserId={multiple && !own ? userId : undefined} />);
 		}
@@ -308,9 +294,12 @@ async function refresh() {
 
 export function Background() {
 	const toast = useToast();
+	const { data, loading } = useUserData<TSharkord>();
 
 	const ownUserId = useStoreSelector((state) =>
 		state.ownUserId);
+
+	const patchesEnabled = ownUserId !== undefined && !loading && data.enableUiPatches === true;
 
 	const [, renderSlots] = useReducer((revision: number) =>
 		revision + 1, 0);
@@ -361,22 +350,16 @@ export function Background() {
 
 	for (const [node, slot] of targets) {
 		if (slot.kind === "control") {
-			const panel = userPanel(node);
-			const activity = snapshot.get(slot.userId)?.[0];
-			const host = panel && activity ? ownHost(panel) : null;
+			const activities = snapshot.get(slot.userId);
 
-			if (!host || !activity) {
-				clearOwnHost(panel);
-
+			if (!activities?.length || loading)
 				continue;
-			}
 
-			portals.push(createPortal(shortLabel(activity), host.status, `${slot.key}-status`));
-			portals.push(createPortal(
-				<span className="rpc-icon"><ActivityIcon activity={activity} /></span>,
-				host.logo,
-				`${slot.key}-logo`
-			));
+			const control = patchesEnabled
+				? <PatchedControl anchor={node} activity={activities[0]} />
+				: <ActivityMenu activities={activities} />;
+
+			portals.push(createPortal(control, node, slot.key));
 
 			continue;
 		}
@@ -390,6 +373,7 @@ export function Background() {
 	return (
 		<>
 			<style>{styles}</style>
+			{patchesEnabled && <style>{patchStyles}</style>}
 			{portals}
 		</>
 	);

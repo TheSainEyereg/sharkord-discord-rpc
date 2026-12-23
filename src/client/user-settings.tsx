@@ -1,5 +1,5 @@
-import { Button, Group, Input } from "@sharkord/ui";
-import { createCallAction, useUserData } from "@sharkord/plugin-sdk/client";
+import { Button, Group, Input, Label, Switch } from "@sharkord/ui";
+import { createCallAction, useToast, useUserData } from "@sharkord/plugin-sdk/client";
 import { useState } from "react";
 import type { TSharkord } from "../contract";
 
@@ -8,12 +8,25 @@ export const githubUrl = "https://github.com/TheSainEyereg/sharkord-discord-rpc"
 const callAction = createCallAction<TSharkord>();
 
 const UserSettings = () => {
+	const toast = useToast();
 	const { data, loading, save } = useUserData<TSharkord>();
 	const [token, setToken] = useState("");
 	const [busy, setBusy] = useState(false);
 	const linked = Boolean(data.helperToken) || Boolean(token);
 	const shown = token || data.helperToken || "";
 	const server = typeof window === "undefined" ? "" : window.location.origin;
+
+	const changePatches = async (enabled: boolean) => {
+		setBusy(true);
+
+		try {
+			await save({ ...data, enableUiPatches: enabled });
+		} catch {
+			toast.error("Could not save your interface settings.");
+		} finally {
+			setBusy(false);
+		}
+	};
 
 	const link = async () => {
 		setBusy(true);
@@ -22,7 +35,7 @@ const UserSettings = () => {
 			const result = await callAction("linkHelper", {});
 
 			setToken(result.token);
-			await save({ helperToken: result.token });
+			await save({ ...data, helperToken: result.token });
 		} finally {
 			setBusy(false);
 		}
@@ -34,7 +47,7 @@ const UserSettings = () => {
 		try {
 			await callAction("unlinkHelper", {});
 			setToken("");
-			await save({});
+			await save({ ...data, helperToken: undefined });
 		} finally {
 			setBusy(false);
 		}
@@ -47,6 +60,19 @@ const UserSettings = () => {
 					GitHub
 				</a>
 			</Button>
+			<Group
+				label="Interface"
+				description="Show activity below member names and next to your online status. These layout changes may break after a Sharkord update."
+			>
+				<Label className="w-full justify-between">
+					Enable unofficial UI patches
+					<Switch
+						checked={data.enableUiPatches === true}
+						disabled={busy || loading}
+						onCheckedChange={changePatches}
+					/>
+				</Label>
+			</Group>
 			<Group
 				label="Helper"
 				description="Run the helper on the same computer as the game. Stop the official Discord client if it already owns the local RPC socket."
