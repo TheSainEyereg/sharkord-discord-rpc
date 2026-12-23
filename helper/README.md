@@ -6,15 +6,15 @@ It is not a Discord client. It does not join Discord's gateway, and it does not 
 
 ## Download
 
-Open [Releases](https://github.com/TheSainEyereg/sharkord-discord-rpc/releases) and look for a tag starting with `helper-`. Download the build for your computer and save it in a folder where you want to keep it. The helper is portable.
+Open [Releases](https://github.com/TheSainEyereg/sharkord-discord-rpc/releases) and look for a tag starting with `helper-`. Download the archive for your computer and extract it where you want to keep the portable helper. Each archive contains the executable and its license.
 
-| Platform | Release label | Local filename |
+| Platform | Archive | Executable |
 | --- | --- | --- |
-| Windows x64 | `sharkord-rpc-helper-windows-x64` | `sharkord-rpc-helper.exe` |
-| Linux x64 | `sharkord-rpc-helper-linux-x64` | `sharkord-rpc-helper` |
-| macOS on Apple silicon | `sharkord-rpc-helper-macos-arm64` | `sharkord-rpc-helper` |
+| Windows x64 | `sharkord-rpc-helper-windows-x64.zip` | `sharkord-rpc-helper.exe` |
+| Linux x64 | `sharkord-rpc-helper-linux-x64.tar.gz` | `sharkord-rpc-helper` |
+| macOS on Apple silicon | `sharkord-rpc-helper-macos-arm64.tar.gz` | `sharkord-rpc-helper` |
 
-Open a terminal in that folder. Rename the download to the local filename above if needed. On Linux and macOS, make it executable.
+Open a terminal in the extracted folder. On Linux and macOS, the archive preserves the executable permission. If your extraction tool removed it, restore it with this command.
 
 ```sh
 chmod +x ./sharkord-rpc-helper

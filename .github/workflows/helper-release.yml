@@ -20,16 +20,19 @@ jobs:
     strategy:
       matrix:
         include:
+          # Keep the Linux binary compatible with the Ubuntu 24.04 glibc baseline.
           - os: ubuntu-24.04
-            archive: sharkord-rpc-helper-linux-x64
+            archive: sharkord-rpc-helper-linux-x64.tar.gz
+          - os: macos-26
+            archive: sharkord-rpc-helper-macos-arm64.tar.gz
           - os: windows-2025
-            archive: sharkord-rpc-helper-windows-x64
-          - os: macos-15
-            archive: sharkord-rpc-helper-macos-arm64
+            archive: sharkord-rpc-helper-windows-x64.zip
     runs-on: ${{ matrix.os }}
+    env:
+      ARCHIVE: ${{ matrix.archive }}
     steps:
       - name: Check out the release commit
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name || inputs.tag }}
           persist-credentials: false
@@ -45,19 +48,26 @@ jobs:
             exit 1
           fi
 
-      - name: Build the helper
-        run: cargo test --manifest-path helper/Cargo.toml && cargo build --release --manifest-path helper/Cargo.toml
+      - name: Test and build the helper
+        working-directory: helper
+        shell: bash
+        run: |
+          cargo +stable test --locked
+          cargo +stable build --release --locked
 
-      - name: Attach the helper
+      - name: Package the Windows helper
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tar.exe -caf "$env:ARCHIVE" LICENSE -C helper/target/release sharkord-rpc-helper.exe
+
+      - name: Package the Linux or macOS helper
+        if: runner.os != 'Windows'
+        shell: bash
+        run: tar -czf "$ARCHIVE" LICENSE -C helper/target/release sharkord-rpc-helper
+
+      - name: Attach the helper archive
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-          ARCHIVE: ${{ matrix.archive }}
         shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            bin="helper/target/release/sharkord-rpc-helper.exe"
-          else
-            bin="helper/target/release/sharkord-rpc-helper"
-          fi
-          gh release upload -- "$RELEASE_TAG" "$bin#$ARCHIVE"
+        run: gh release upload -- "$RELEASE_TAG" "$ARCHIVE"

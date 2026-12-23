@@ -17,10 +17,10 @@ jobs:
     if: >-
       (github.event_name == 'release' && !startsWith(github.event.release.tag_name, 'helper-'))
       || (github.event_name == 'workflow_dispatch' && !startsWith(inputs.tag, 'helper-'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: Check out the release commit
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name || inputs.tag }}
           persist-credentials: false
