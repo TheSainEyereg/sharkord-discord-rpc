@@ -52,7 +52,7 @@ impl Session {
         Self { inner }
     }
 
-    pub fn remember(&self, message: &Value, payload: &[u8]) {
+    pub fn forward_frame(&self, message: &Value, payload: &[u8]) {
         let cmd = message.get("cmd").and_then(Value::as_str).unwrap_or("");
         let mut replay = self.inner.replay.lock().unwrap();
 
@@ -72,6 +72,7 @@ impl Session {
             "SET_ACTIVITY" => replay.activity = Some(payload.to_vec()),
             _ => {}
         }
+        self.forward(OP_FRAME, payload);
     }
 
     pub fn forward(&self, opcode: u32, payload: &[u8]) {
@@ -111,13 +112,11 @@ fn attach_missing(inner: &Inner) {
         if slot == own || connected.contains(&slot) {
             continue;
         }
-        if let Ok(Some(peer)) = open_peer(slot, inner) {
-            inner.peers.lock().unwrap().push(peer);
-        }
+        let _ = open_peer(slot, inner);
     }
 }
 
-fn open_peer(slot: u8, inner: &Inner) -> io::Result<Option<Peer>> {
+fn open_peer(slot: u8, inner: &Inner) -> io::Result<()> {
     let stream = connect_slot(slot)?;
     stream.set_recv_timeout(Some(Duration::from_secs(2)))?;
     stream.set_send_timeout(Some(Duration::from_secs(2)))?;
@@ -130,20 +129,25 @@ fn open_peer(slot: u8, inner: &Inner) -> io::Result<Option<Peer>> {
 
     let ready = wait_ready(&writer)?;
     if ready_from_helper(&ready) {
-        return Ok(None);
+        return Ok(());
     }
 
     writer
         .stream
         .set_recv_timeout(Some(Duration::from_millis(500)))?;
-    replay_state(&writer, inner)?;
 
     let reader = Arc::clone(&writer);
+    {
+        // Register the peer before another frame can change the replay state.
+        let replay = inner.replay.lock().unwrap();
+        replay_state(&writer, &replay)?;
+        inner.peers.lock().unwrap().push(Peer { slot, writer });
+    }
     let game = Arc::clone(&inner.game);
     let stop = Arc::clone(&inner.stop);
     thread::spawn(move || read_peer(&reader, &game, &stop));
 
-    Ok(Some(Peer { slot, writer }))
+    Ok(())
 }
 
 fn wait_ready(writer: &Writer) -> io::Result<Value> {
@@ -174,9 +178,7 @@ fn ready_from_helper(ready: &Value) -> bool {
     ready.pointer("/data/user/username").and_then(Value::as_str) == Some("sharkord")
 }
 
-fn replay_state(writer: &Writer, inner: &Inner) -> io::Result<()> {
-    let replay = inner.replay.lock().unwrap();
-
+fn replay_state(writer: &Writer, replay: &Replay) -> io::Result<()> {
     for payload in replay.subscriptions.values() {
         writer.send(OP_FRAME, payload)?;
     }

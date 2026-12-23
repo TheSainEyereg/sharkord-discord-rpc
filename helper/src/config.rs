@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub struct ServerLink {
     pub server: String,
     pub token: String,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub struct Config {
     pub servers: Vec<ServerLink>,
     pub bridge: bool,
@@ -26,7 +26,15 @@ struct Stored {
 }
 
 pub enum Command {
+    StartBackground,
+    Stop,
+    Restart,
+    Status,
+    EnableAutostart,
+    DisableAutostart,
+    AutostartStatus,
     Help,
+    Version,
     List,
     Remove(String),
     DownloadBridge {
@@ -41,8 +49,66 @@ pub enum Command {
     },
 }
 
+pub const HELP: &str = r#"Share game activity with Sharkord through Discord RPC and process detection.
+
+Usage:
+  sharkord-rpc-helper [OPTIONS]
+  sharkord-rpc-helper --server <URL> --token <TOKEN> [OPTIONS]
+  sharkord-rpc-helper <ACTION>
+  sharkord-rpc-helper --download-bridge [--force]
+
+With no arguments, run in the foreground using all saved servers.
+Start the helper before launching a game.
+
+Server options:
+      --server <URL>          Save a server and run. Requires --token.
+      --token <TOKEN>         Pairing token from Sharkord. Requires --server.
+
+Server actions:
+      --list                  List saved server URLs.
+      --remove <URL>          Unlink a server. Removing the last one stops
+                              the helper.
+
+Process actions:
+      --start                 Start in the background using saved servers.
+      --stop                  Stop the helper without changing autostart.
+      --restart               Stop and start in the background.
+      --status                Show process ID, server count and IPC slot.
+
+Autostart actions:
+      --enable-autostart      Run this executable at login. Repeat after moving
+                              it to replace the previous path.
+      --disable-autostart     Remove the login entry and keep running.
+      --autostart-status      Check the login entry for the current user.
+
+Proton and Wine (Linux):
+      --download-bridge       Download rpc-bridge and print its path.
+      --force                 Replace an existing file with --download-bridge.
+      --bridge                Enable experimental bridge injection.
+      --no-bridge             Disable bridge injection (default).
+
+Other options:
+      --clear-detectable-cache  Clear the game detection cache and run.
+  -v, --verbose                 Show diagnostic messages in the foreground.
+  -h, --help                    Print help and exit.
+  -V, --version                 Print the version and exit.
+
+Environment:
+  Set SHARKORD_RPC_SERVER and SHARKORD_RPC_TOKEN together instead of passing
+  --server and --token. Explicit options take precedence. Both methods save
+  the server and token for future runs.
+
+Examples:
+  sharkord-rpc-helper --server https://chat.example.com --token YOUR_TOKEN
+  sharkord-rpc-helper --enable-autostart
+  sharkord-rpc-helper --status
+
+Changing a linked server restarts a running helper. Some games need to be
+restarted to reconnect.
+"#;
+
 pub fn parse_args() -> Result<Command, String> {
-    parse(env::args().skip(1), env_pair()?)
+    parse(env::args().skip(1).collect(), env_pair())
 }
 
 pub fn load() -> Result<Config, String> {
@@ -73,22 +139,6 @@ pub fn remove(servers: &mut Vec<ServerLink>, server: &str) -> Result<(), String>
     Ok(())
 }
 
-pub fn usage() -> String {
-    "Usage:\n\
-     sharkord-rpc-helper\n\
-     sharkord-rpc-helper --server URL --token TOKEN\n\
-     sharkord-rpc-helper --list\n\
-     sharkord-rpc-helper --remove URL\n\
-     sharkord-rpc-helper --download-bridge [--force]\n\
-     sharkord-rpc-helper --bridge\n\
-     sharkord-rpc-helper --no-bridge\n\
-     sharkord-rpc-helper --clear-detectable-cache\n\
-     sharkord-rpc-helper --verbose\n\
-     sharkord-rpc-helper -v\n\
-     Or set SHARKORD_RPC_SERVER and SHARKORD_RPC_TOKEN."
-        .to_string()
-}
-
 pub fn bridge_path() -> Result<PathBuf, String> {
     Ok(config_dir()?.join("bridge.exe"))
 }
@@ -101,10 +151,16 @@ fn default_bridge() -> bool {
     false
 }
 
-fn parse(
-    args: impl IntoIterator<Item = String>,
-    env: Option<ServerLink>,
-) -> Result<Command, String> {
+fn parse(args: Vec<String>, env: Result<Option<ServerLink>, String>) -> Result<Command, String> {
+    for arg in &args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "-V" | "--version" => return Ok(Command::Version),
+            _ => {}
+        }
+    }
+
+    let standalone = args.len() == 1;
     let mut server = None;
     let mut token = None;
     let mut remove = None;
@@ -117,17 +173,22 @@ fn parse(
     let mut args = args.into_iter();
 
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--server" => {
-                server = Some(args.next().ok_or("--server needs a URL")?);
+        let (flag, value) = match arg.split_once('=') {
+            Some((flag @ ("--server" | "--token" | "--remove"), value)) => {
+                (flag, Some(value.to_owned()))
             }
-            "--token" => {
-                token = Some(args.next().ok_or("--token needs a value")?);
-            }
-            "--remove" => {
-                remove = Some(normalize_server(
-                    &args.next().ok_or("--remove needs a URL")?,
-                )?);
+            _ => (arg.as_str(), None),
+        };
+        match flag {
+            "--server" | "--token" | "--remove" => {
+                let value = value
+                    .or_else(|| args.next().filter(|v| !v.starts_with('-')))
+                    .ok_or_else(|| format!("{flag} requires a value"))?;
+                match flag {
+                    "--server" => server = Some(value),
+                    "--token" => token = Some(value),
+                    _ => remove = Some(normalize_server(&value)?),
+                }
             }
             "--list" => list = true,
             "--download-bridge" => download = true,
@@ -136,24 +197,37 @@ fn parse(
             "--verbose" | "-v" => verbose = true,
             "--bridge" => {
                 if bridge == Some(false) {
-                    return Err(format!(
-                        "--bridge cannot be combined with --no-bridge\n{}",
-                        usage()
-                    ));
+                    return Err("--bridge cannot be combined with --no-bridge".into());
                 }
                 bridge = Some(true);
             }
             "--no-bridge" => {
                 if bridge == Some(true) {
-                    return Err(format!(
-                        "--bridge cannot be combined with --no-bridge\n{}",
-                        usage()
-                    ));
+                    return Err("--bridge cannot be combined with --no-bridge".into());
                 }
                 bridge = Some(false);
             }
-            "--help" | "-h" => return Ok(Command::Help),
-            other => return Err(format!("unknown argument: {other}\n{}", usage())),
+            other => {
+                let action = match other {
+                    "--start" => Command::StartBackground,
+                    "--stop" => Command::Stop,
+                    "--restart" => Command::Restart,
+                    "--status" => Command::Status,
+                    "--enable-autostart" => Command::EnableAutostart,
+                    "--disable-autostart" => Command::DisableAutostart,
+                    "--autostart-status" => Command::AutostartStatus,
+                    _ => {
+                        return Err(format!(
+                            "unknown argument: {}",
+                            other.split('=').next().unwrap_or_default()
+                        ))
+                    }
+                };
+                if !standalone {
+                    return Err(format!("{other} must be used on its own"));
+                }
+                return Ok(action);
+            }
         }
     }
 
@@ -166,17 +240,14 @@ fn parse(
             || clear_detectable_cache
             || verbose
         {
-            return Err(format!(
-                "--download-bridge cannot be combined with other flags\n{}",
-                usage()
-            ));
+            return Err("--download-bridge cannot be combined with other flags".into());
         }
 
         return Ok(Command::DownloadBridge { force });
     }
 
     if force {
-        return Err(format!("--force needs --download-bridge\n{}", usage()));
+        return Err("--force needs --download-bridge".into());
     }
 
     if list
@@ -187,10 +258,7 @@ fn parse(
             || clear_detectable_cache
             || verbose)
     {
-        return Err(format!(
-            "--list cannot be combined with other flags\n{}",
-            usage()
-        ));
+        return Err("--list cannot be combined with other flags".into());
     }
 
     if remove.is_some()
@@ -200,10 +268,7 @@ fn parse(
             || clear_detectable_cache
             || verbose)
     {
-        return Err(format!(
-            "--remove cannot be combined with --server, --token, --bridge, or --no-bridge\n{}",
-            usage()
-        ));
+        return Err("--remove cannot be combined with other options".into());
     }
 
     if list {
@@ -216,27 +281,25 @@ fn parse(
 
     let upsert = match (server, token, env) {
         (Some(server), Some(token), _) => Some(link(server, token)?),
-        (None, None, env) => env,
+        (None, None, env) => env?,
         (Some(_), None, _) => return Err("--server needs --token".to_string()),
         (None, Some(_), _) => return Err("--token needs --server".to_string()),
     };
 
     if let Some(enabled) = bridge {
         if upsert.is_none() {
+            if clear_detectable_cache || verbose {
+                return Err(
+                    "standalone bridge settings cannot be combined with run options".into(),
+                );
+            }
             return Ok(Command::SetBridge(enabled));
         }
-
-        return Ok(Command::Start {
-            upsert,
-            bridge: Some(enabled),
-            clear_detectable_cache,
-            verbose,
-        });
     }
 
     Ok(Command::Start {
         upsert,
-        bridge: None,
+        bridge,
         clear_detectable_cache,
         verbose,
     })
@@ -279,6 +342,14 @@ fn normalize_server(server: &str) -> Result<String, String> {
 
 fn config_path() -> Result<PathBuf, String> {
     Ok(config_dir()?.join("config.json"))
+}
+
+pub fn private_dir() -> Result<PathBuf, String> {
+    let dir = config_dir()?;
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    restrict_dir(&dir)?;
+    Ok(dir)
 }
 
 fn config_dir() -> Result<PathBuf, String> {
@@ -383,7 +454,7 @@ mod tests {
 
     #[test]
     fn start_without_args_uses_saved_servers() {
-        match parse(args(&[]), None).unwrap() {
+        match parse(args(&[]), Ok(None)).unwrap() {
             Command::Start {
                 upsert,
                 bridge,
@@ -403,7 +474,7 @@ mod tests {
     fn start_with_server_and_token_upserts() {
         match parse(
             args(&["--server", "https://chat.example/", "--token", "abc"]),
-            None,
+            Ok(None),
         )
         .unwrap()
         {
@@ -421,13 +492,31 @@ mod tests {
     }
 
     #[test]
+    fn explicit_pair_overrides_invalid_environment_and_accepts_equals() {
+        let command = parse(
+            args(&["--server=https://chat.example/", "--token=test=token"]),
+            Err("incomplete environment".into()),
+        )
+        .unwrap();
+        let Command::Start {
+            upsert: Some(server),
+            ..
+        } = command
+        else {
+            panic!("expected a server");
+        };
+        assert_eq!(server.server, "https://chat.example");
+        assert_eq!(server.token, "test=token");
+    }
+
+    #[test]
     fn remove_and_list_are_separate_commands() {
-        match parse(args(&["--remove", "https://chat.example/"]), None).unwrap() {
+        match parse(args(&["--remove", "https://chat.example/"]), Ok(None)).unwrap() {
             Command::Remove(server) => assert_eq!(server, "https://chat.example"),
             _ => panic!("expected remove"),
         }
 
-        match parse(args(&["--list"]), None).unwrap() {
+        match parse(args(&["--list"]), Ok(None)).unwrap() {
             Command::List => {}
             _ => panic!("expected list"),
         }
@@ -435,22 +524,22 @@ mod tests {
 
     #[test]
     fn download_and_bridge_flags_are_separate_commands() {
-        match parse(args(&["--download-bridge"]), None).unwrap() {
+        match parse(args(&["--download-bridge"]), Ok(None)).unwrap() {
             Command::DownloadBridge { force } => assert!(!force),
             _ => panic!("expected download"),
         }
 
-        match parse(args(&["--download-bridge", "--force"]), None).unwrap() {
+        match parse(args(&["--download-bridge", "--force"]), Ok(None)).unwrap() {
             Command::DownloadBridge { force } => assert!(force),
             _ => panic!("expected forced download"),
         }
 
-        match parse(args(&["--no-bridge"]), None).unwrap() {
+        match parse(args(&["--no-bridge"]), Ok(None)).unwrap() {
             Command::SetBridge(false) => {}
             _ => panic!("expected disable"),
         }
 
-        match parse(args(&["--bridge"]), None).unwrap() {
+        match parse(args(&["--bridge"]), Ok(None)).unwrap() {
             Command::SetBridge(true) => {}
             _ => panic!("expected enable"),
         }
@@ -458,7 +547,7 @@ mod tests {
 
     #[test]
     fn clear_detectable_cache_still_starts() {
-        match parse(args(&["--clear-detectable-cache"]), None).unwrap() {
+        match parse(args(&["--clear-detectable-cache"]), Ok(None)).unwrap() {
             Command::Start {
                 upsert: None,
                 bridge: None,
@@ -471,7 +560,7 @@ mod tests {
 
     #[test]
     fn verbose_still_starts() {
-        match parse(args(&["--verbose"]), None).unwrap() {
+        match parse(args(&["--verbose"]), Ok(None)).unwrap() {
             Command::Start {
                 upsert: None,
                 bridge: None,
@@ -481,7 +570,7 @@ mod tests {
             _ => panic!("expected verbose start"),
         }
 
-        match parse(args(&["-v"]), None).unwrap() {
+        match parse(args(&["-v"]), Ok(None)).unwrap() {
             Command::Start { verbose: true, .. } => {}
             _ => panic!("expected short verbose start"),
         }

@@ -91,7 +91,7 @@ fn sync_presence(
     }
 }
 
-pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
+pub fn serve(api: Api, discord: Discord, control: &crate::control::Control) -> io::Result<()> {
     let (mut listener, mut slot) = bind_first()?;
     if slot != 0 {
         eprintln!(
@@ -103,16 +103,18 @@ pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
     let live = Arc::new(Mutex::new(Live::default()));
     let next_id = Arc::new(Mutex::new(1u64));
 
+    let mut publishers = Vec::new();
     for server in 0..api.server_count() {
         let (publisher, updates) = sync_channel(1);
         live.lock().unwrap().publishers.push(publisher);
         let state = Arc::clone(&live);
         let sender = api.clone();
-        thread::spawn(move || {
+        publishers.push(thread::spawn(move || {
             sync_presence(&state, updates, Duration::from_secs(15), |snapshot| {
                 sender.post_activities(server, snapshot)
-            })
-        });
+            });
+            let _ = sender.post_activities(server, &[]);
+        }));
 
         let api = api.clone();
         let live = Arc::clone(&live);
@@ -123,12 +125,14 @@ pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
 
     crate::log::verbose("listening for Discord RPC");
 
-    loop {
+    control.ready(slot, api.server_count())?;
+    while !control.stopping()? {
         if let Some(first) = take_first_slot(slot) {
             first.set_nonblocking(ListenerNonblockingMode::Accept)?;
             listener = first;
             slot = 0;
             own_slot.store(0, Ordering::Relaxed);
+            control.ready(slot, api.server_count())?;
             crate::log::verbose("bound discord-ipc-0");
         }
 
@@ -160,6 +164,15 @@ pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
             Err(error) => eprintln!("accept failed: {error}"),
         }
     }
+
+    drop(listener);
+    live.lock().unwrap().publishers.clear();
+    // Give each publisher a chance to clear its server without waiting on offline servers.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while publishers.iter().any(|worker| !worker.is_finished()) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(25));
+    }
+    Ok(())
 }
 
 fn handle_client(
@@ -242,8 +255,7 @@ fn handle_client(
             OP_FRAME => {
                 let message: Value = serde_json::from_slice(&payload)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                relay.remember(&message, &payload);
-                relay.forward(OP_FRAME, &payload);
+                relay.forward_frame(&message, &payload);
                 handle_command(&writer, &api, &discord, &live, id, &client_id, message)?;
             }
             other => {
