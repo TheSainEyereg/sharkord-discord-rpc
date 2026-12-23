@@ -2,6 +2,8 @@ mod activity;
 mod api;
 mod bridge;
 mod config;
+mod detect;
+mod detectable;
 mod discord;
 mod frame;
 mod ipc;
@@ -49,8 +51,16 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
-        Command::Start { upsert, bridge } => {
+        Command::Start {
+            upsert,
+            bridge,
+            clear_detectable_cache,
+        } => {
             let mut stored = config::load()?;
+
+            if clear_detectable_cache {
+                detectable::clear_cache()?;
+            }
 
             if let Some(enabled) = bridge {
                 stored.bridge = enabled;

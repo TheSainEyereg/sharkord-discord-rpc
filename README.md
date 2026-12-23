@@ -44,7 +44,7 @@ How activity is obtained.
 | 8-byte little-endian header, max 64 KiB | ✅ | ✅ | |
 | Several games at once | ✅ | ✅ | |
 | WebSocket RPC 6463–6472 (deprecated) | ✅ | 🚫 | Official docs: deprecated, private beta / Origin. Games use IPC. |
-| Process scan (DetectableDB / Steam AppID) | ✅ | 🚫 | Not RPC. Helper only listens for games that already speak IPC. |
+| Process scan (DetectableDB / Steam AppID) | ✅ | ✅ | Helper scans local processes against Discord DetectableDB and Steam AppID. |
 | Registered Games (user-picked exe) | ✅ | 🚫 | Same: process detection, not a socket. |
 
 ### `SET_ACTIVITY`

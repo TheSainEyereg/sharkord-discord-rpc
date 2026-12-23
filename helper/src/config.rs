@@ -36,6 +36,7 @@ pub enum Command {
     Start {
         upsert: Option<ServerLink>,
         bridge: Option<bool>,
+        clear_detectable_cache: bool,
     },
 }
 
@@ -80,12 +81,17 @@ pub fn usage() -> String {
      sharkord-rpc-helper --download-bridge [--force]\n\
      sharkord-rpc-helper --bridge\n\
      sharkord-rpc-helper --no-bridge\n\
+     sharkord-rpc-helper --clear-detectable-cache\n\
      Or set SHARKORD_RPC_SERVER and SHARKORD_RPC_TOKEN."
         .to_string()
 }
 
 pub fn bridge_path() -> Result<PathBuf, String> {
     Ok(config_dir()?.join("bridge.exe"))
+}
+
+pub fn detectable_cache_path() -> Result<PathBuf, String> {
+    Ok(config_dir()?.join("detectable.json"))
 }
 
 fn default_bridge() -> bool {
@@ -103,6 +109,7 @@ fn parse(
     let mut download = false;
     let mut force = false;
     let mut bridge = None;
+    let mut clear_detectable_cache = false;
     let mut args = args.into_iter();
 
     while let Some(arg) = args.next() {
@@ -121,6 +128,7 @@ fn parse(
             "--list" => list = true,
             "--download-bridge" => download = true,
             "--force" => force = true,
+            "--clear-detectable-cache" => clear_detectable_cache = true,
             "--bridge" => {
                 if bridge == Some(false) {
                     return Err(format!(
@@ -145,7 +153,13 @@ fn parse(
     }
 
     if download {
-        if list || remove.is_some() || server.is_some() || token.is_some() || bridge.is_some() {
+        if list
+            || remove.is_some()
+            || server.is_some()
+            || token.is_some()
+            || bridge.is_some()
+            || clear_detectable_cache
+        {
             return Err(format!(
                 "--download-bridge cannot be combined with other flags\n{}",
                 usage()
@@ -159,14 +173,22 @@ fn parse(
         return Err(format!("--force needs --download-bridge\n{}", usage()));
     }
 
-    if list && (server.is_some() || token.is_some() || remove.is_some() || bridge.is_some()) {
+    if list
+        && (server.is_some()
+            || token.is_some()
+            || remove.is_some()
+            || bridge.is_some()
+            || clear_detectable_cache)
+    {
         return Err(format!(
             "--list cannot be combined with other flags\n{}",
             usage()
         ));
     }
 
-    if remove.is_some() && (server.is_some() || token.is_some() || bridge.is_some()) {
+    if remove.is_some()
+        && (server.is_some() || token.is_some() || bridge.is_some() || clear_detectable_cache)
+    {
         return Err(format!(
             "--remove cannot be combined with --server, --token, --bridge, or --no-bridge\n{}",
             usage()
@@ -196,12 +218,14 @@ fn parse(
         return Ok(Command::Start {
             upsert,
             bridge: Some(enabled),
+            clear_detectable_cache,
         });
     }
 
     Ok(Command::Start {
         upsert,
         bridge: None,
+        clear_detectable_cache,
     })
 }
 
@@ -347,9 +371,14 @@ mod tests {
     #[test]
     fn start_without_args_uses_saved_servers() {
         match parse(args(&[]), None).unwrap() {
-            Command::Start { upsert, bridge } => {
+            Command::Start {
+                upsert,
+                bridge,
+                clear_detectable_cache,
+            } => {
                 assert!(upsert.is_none());
                 assert!(bridge.is_none());
+                assert!(!clear_detectable_cache);
             }
             _ => panic!("expected start"),
         }
@@ -366,6 +395,7 @@ mod tests {
             Command::Start {
                 upsert: Some(link),
                 bridge: None,
+                clear_detectable_cache: false,
             } => {
                 assert_eq!(link.server, "https://chat.example");
                 assert_eq!(link.token, "abc");
@@ -407,6 +437,18 @@ mod tests {
         match parse(args(&["--bridge"]), None).unwrap() {
             Command::SetBridge(true) => {}
             _ => panic!("expected enable"),
+        }
+    }
+
+    #[test]
+    fn clear_detectable_cache_still_starts() {
+        match parse(args(&["--clear-detectable-cache"]), None).unwrap() {
+            Command::Start {
+                upsert: None,
+                bridge: None,
+                clear_detectable_cache: true,
+            } => {}
+            _ => panic!("expected start after cache clear"),
         }
     }
 

@@ -53,6 +53,16 @@ pub fn rpc_to_gateway(activity: &Value, client_id: &str, app_name: Option<&str>)
     Some(Value::Object(out))
 }
 
+pub fn detected_activity(application_id: &str, name: &str, start_millis: i64) -> Value {
+    json!({
+        "name": name,
+        "type": 0,
+        "application_id": application_id,
+        "created_at": now_millis(),
+        "timestamps": { "start": start_millis }
+    })
+}
+
 fn copy_value(from: &Map<String, Value>, to: &mut Map<String, Value>, key: &str) {
     if let Some(value) = from.get(key) {
         if !value.is_null() {
@@ -110,6 +120,7 @@ mod tests {
         assert_eq!(gateway["application_id"], "123");
         assert_eq!(gateway["timestamps"]["start"], 1_700_000_000_000i64);
         assert_eq!(gateway["name"], "123");
+        assert_eq!(gateway["name"], gateway["application_id"]);
     }
 
     #[test]
@@ -117,6 +128,7 @@ mod tests {
         let rpc = json!({ "details": "In a match" });
         let gateway = rpc_to_gateway(&rpc, "123", Some("Casualties Unknown")).unwrap();
         assert_eq!(gateway["name"], "Casualties Unknown");
+        assert_eq!(gateway["application_id"], "123");
     }
 
     #[test]
@@ -124,6 +136,7 @@ mod tests {
         let rpc = json!({ "name": "Custom" });
         let gateway = rpc_to_gateway(&rpc, "123", Some("Casualties Unknown")).unwrap();
         assert_eq!(gateway["name"], "Custom");
+        assert_eq!(gateway["application_id"], "123");
     }
 
     #[test]

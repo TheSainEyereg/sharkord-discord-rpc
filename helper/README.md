@@ -43,6 +43,14 @@ One helper process can post to several saved servers. It still listens on one se
 
 Native Linux and Windows games that speak Discord RPC can connect while the helper is running.
 
+The helper also scans processes against Discord DetectableDB, including Steam AppID. The list is cached as `detectable.json` next to `config.json`.
+
+```sh
+sharkord-rpc-helper --clear-detectable-cache
+```
+
+This deletes the cache and starts the helper, which downloads the list again. If Discord is unreachable and there is no cache, scanned activity is skipped. RPC still works. A missing game name is sent as the Client ID.
+
 ## Proton and Wine
 
 Windows games under Proton or Wine use a named pipe. The helper can start [rpc-bridge](https://github.com/enderice2/rpc-bridge) in that Wine session. Injection is experimental, unstable, and off by default. Ubisoft Connect games have failed to launch with it on.

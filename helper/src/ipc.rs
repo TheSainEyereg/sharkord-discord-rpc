@@ -14,17 +14,20 @@ use serde_json::{json, Value};
 
 use crate::activity::rpc_to_gateway;
 use crate::api::Api;
+use crate::detect;
 use crate::discord::Discord;
 use crate::frame::{read_frame, write_frame, OP_CLOSE, OP_FRAME, OP_HANDSHAKE, OP_PING, OP_PONG};
 
-struct Live {
+pub(crate) struct Live {
     activities: HashMap<u64, Value>,
+    pub scanned: HashMap<String, Value>,
 }
 
 pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
     let listener = bind_first()?;
     let live = Arc::new(Mutex::new(Live {
         activities: HashMap::new(),
+        scanned: HashMap::new(),
     }));
     let next_id = Arc::new(Mutex::new(1u64));
 
@@ -37,6 +40,8 @@ pub fn serve(api: Api, discord: Discord) -> io::Result<()> {
             }
         });
     }
+
+    detect::start(api.clone(), discord.clone(), Arc::clone(&live));
 
     eprintln!("listening for Discord RPC");
 
@@ -240,8 +245,35 @@ fn send_json(stream: &mut Stream, opcode: u32, value: Value) -> io::Result<()> {
     write_frame(stream, opcode, &payload)
 }
 
-fn activity_list(live: &Live) -> Vec<Value> {
-    live.activities.values().cloned().collect()
+pub(crate) fn activity_list(live: &Live) -> Vec<Value> {
+    let mut out: Vec<Value> = live.activities.values().cloned().collect();
+    let rpc_ids: std::collections::HashSet<String> = out
+        .iter()
+        .filter_map(|activity| {
+            activity
+                .get("application_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    let rpc_names: std::collections::HashSet<String> = out
+        .iter()
+        .filter_map(|activity| {
+            activity
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+
+    for (id, activity) in &live.scanned {
+        let name = activity.get("name").and_then(Value::as_str).unwrap_or("");
+        if !rpc_ids.contains(id) && !rpc_names.contains(name) {
+            out.push(activity.clone());
+        }
+    }
+
+    out
 }
 
 fn clear_if_owner(api: &Api, live: &Arc<Mutex<Live>>, id: u64) {
@@ -314,5 +346,38 @@ fn reclaim_stale_socket(path: &std::path::Path) -> io::Result<()> {
             "discord ipc socket is already in use",
         )),
         Err(_) => std::fs::remove_file(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rpc_hides_scanned_game_with_the_same_name() {
+        let mut live = Live {
+            activities: HashMap::new(),
+            scanned: HashMap::new(),
+        };
+        live.activities.insert(
+            1,
+            json!({
+                "name": "R.E.P.O.",
+                "application_id": "1412070858389717093",
+                "details": "Main Menu"
+            }),
+        );
+        live.scanned.insert(
+            "1344368447928401961".into(),
+            json!({
+                "name": "R.E.P.O.",
+                "application_id": "1344368447928401961"
+            }),
+        );
+
+        let list = activity_list(&live);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["application_id"], "1412070858389717093");
     }
 }

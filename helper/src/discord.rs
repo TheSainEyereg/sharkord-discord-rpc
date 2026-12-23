@@ -5,6 +5,8 @@ use std::time::Duration;
 use serde_json::Value;
 use ureq::Agent;
 
+use crate::detectable::{self, DetectableDb};
+
 #[derive(Clone)]
 pub struct Discord {
     agent: Agent,
@@ -60,6 +62,29 @@ impl Discord {
             .insert(client_id.to_string(), name);
     }
 
+    pub fn fetch_detectable(&self) -> Result<DetectableDb, String> {
+        let agent: Agent = Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build()
+            .into();
+        let apps = get_json(
+            &agent,
+            "https://discord.com/api/v10/applications/detectable",
+            32 * 1024 * 1024,
+        )?;
+        let exclusions = get_json(
+            &agent,
+            "https://discord.com/api/v10/games/detectable/exclusions",
+            1024 * 1024,
+        )
+        .unwrap_or_else(|error| {
+            eprintln!("detectable exclusions unavailable: {error}");
+            serde_json::json!({ "executables": [], "patterns": [] })
+        });
+
+        detectable::parse_download(&apps, &exclusions)
+    }
+
     fn fetch_application_name(&self, client_id: &str) -> Result<String, String> {
         let url = format!("https://discord.com/api/v10/applications/{client_id}/rpc");
         let mut response = self
@@ -74,6 +99,17 @@ impl Discord {
 
         name_from_rpc(&body).ok_or_else(|| "application name missing".to_string())
     }
+}
+
+fn get_json(agent: &Agent, url: &str, limit: u64) -> Result<Value, String> {
+    let mut response = agent.get(url).call().map_err(|error| error.to_string())?;
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|error| error.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
 
 fn valid_application_id(client_id: &str) -> bool {
