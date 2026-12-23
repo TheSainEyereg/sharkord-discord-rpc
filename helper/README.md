@@ -72,6 +72,17 @@ If a game sends `SET_ACTIVITY` without a name, the helper looks up the applicati
 
 Rebuild the helper and start it again after you update it.
 
+## TODO: Discord Social SDK
+
+> [!WARNING]
+> Using a Discord user token is self-botting. That violates the Discord Terms of Service.
+
+Discord Social SDK games can publish activity straight to Discord, without local IPC. To read that activity, and Spotify status, the helper would need:
+
+- secure storage for the token: KWallet or GNOME Keyring on Linux, Keychain on macOS, Credential Manager on Windows
+- a way to enter the token, typed in an interactive prompt so it does not stay in shell history
+- a warning about self-botting, and a typed `yes` before the token is accepted (or something like this)
+
 ## Checks
 
 From `helper/`:

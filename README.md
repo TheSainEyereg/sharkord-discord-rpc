@@ -43,7 +43,7 @@ How activity is obtained.
 | Close / ping / pong | ✅ | ✅ | |
 | 8-byte little-endian header, max 64 KiB | ✅ | ✅ | |
 | Several games at once | ✅ | ✅ | |
-| Rich Presence published directly to Discord by games | ✅ | 🚧 | Games can publish activity through the Discord Social SDK without using local IPC. |
+| Rich Presence published directly to Discord by games | ✅ | [🚧](helper/README.md#todo-discord-social-sdk) | Games can publish activity through the Discord Social SDK without using local IPC. |
 | WebSocket RPC 6463–6472 (deprecated) | ✅ | 🚫 | Official docs: deprecated, private beta / Origin. Games use IPC. |
 | Process scan (DetectableDB / Steam AppID) | ✅ | ✅ | Helper scans local processes against Discord DetectableDB and Steam AppID. |
 | Registered Games (user-picked exe) | ✅ | 🚫 | Same: process detection, not a socket. |
