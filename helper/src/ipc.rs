@@ -362,18 +362,26 @@ pub(crate) fn activity_list(live: &Live) -> Vec<Value> {
             activity
                 .get("name")
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .map(normalized_name)
         })
+        .filter(|name| !name.is_empty())
         .collect();
 
     for (id, activity) in &live.scanned {
-        let name = activity.get("name").and_then(Value::as_str).unwrap_or("");
-        if !rpc_ids.contains(id) && !rpc_names.contains(name) {
+        let name = normalized_name(activity.get("name").and_then(Value::as_str).unwrap_or(""));
+        if !rpc_ids.contains(id) && (name.is_empty() || !rpc_names.contains(&name)) {
             out.push(activity.clone());
         }
     }
 
     out
+}
+
+fn normalized_name(name: &str) -> String {
+    name.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn clear_if_owner(api: &Api, live: &Arc<Mutex<Live>>, id: u64) {
@@ -656,5 +664,30 @@ mod tests {
         let list = activity_list(&live);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["application_id"], "1412070858389717093");
+    }
+
+    #[test]
+    fn rpc_hides_scanned_game_when_punctuation_differs() {
+        let mut live = Live::default();
+        live.activities.insert(
+            1,
+            json!({
+                "name": "Casualties Unknown",
+                "application_id": "1506330530394804254",
+                "details": "Preparing for an expedition"
+            }),
+        );
+        live.scanned.insert(
+            "999".into(),
+            json!({
+                "name": "Casualties: Unknown",
+                "application_id": "999"
+            }),
+        );
+
+        let list = activity_list(&live);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["name"], "Casualties Unknown");
+        assert_eq!(list[0]["details"], "Preparing for an expedition");
     }
 }
