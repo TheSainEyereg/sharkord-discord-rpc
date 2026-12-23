@@ -11,28 +11,44 @@ pub struct ServerLink {
     pub token: String,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Config {
+    pub servers: Vec<ServerLink>,
+    pub bridge: bool,
+}
+
+#[derive(Deserialize, Serialize)]
 struct Stored {
+    #[serde(default)]
     servers: Vec<ServerLink>,
+    #[serde(default = "default_bridge")]
+    bridge: bool,
 }
 
 pub enum Command {
     Help,
     List,
     Remove(String),
-    Start { upsert: Option<ServerLink> },
+    DownloadBridge {
+        force: bool,
+    },
+    SetBridge(bool),
+    Start {
+        upsert: Option<ServerLink>,
+        bridge: Option<bool>,
+    },
 }
 
 pub fn parse_args() -> Result<Command, String> {
     parse(env::args().skip(1), env_pair()?)
 }
 
-pub fn load() -> Result<Vec<ServerLink>, String> {
+pub fn load() -> Result<Config, String> {
     load_from(&config_path()?)
 }
 
-pub fn save(servers: &[ServerLink]) -> Result<(), String> {
-    save_to(&config_path()?, servers)
+pub fn save(config: &Config) -> Result<(), String> {
+    save_to(&config_path()?, config)
 }
 
 pub fn upsert(servers: &mut Vec<ServerLink>, link: ServerLink) {
@@ -61,8 +77,19 @@ pub fn usage() -> String {
      sharkord-rpc-helper --server URL --token TOKEN\n\
      sharkord-rpc-helper --list\n\
      sharkord-rpc-helper --remove URL\n\
+     sharkord-rpc-helper --download-bridge [--force]\n\
+     sharkord-rpc-helper --bridge\n\
+     sharkord-rpc-helper --no-bridge\n\
      Or set SHARKORD_RPC_SERVER and SHARKORD_RPC_TOKEN."
         .to_string()
+}
+
+pub fn bridge_path() -> Result<PathBuf, String> {
+    Ok(config_dir()?.join("bridge.exe"))
+}
+
+fn default_bridge() -> bool {
+    true
 }
 
 fn parse(
@@ -73,6 +100,9 @@ fn parse(
     let mut token = None;
     let mut remove = None;
     let mut list = false;
+    let mut download = false;
+    let mut force = false;
+    let mut bridge = None;
     let mut args = args.into_iter();
 
     while let Some(arg) = args.next() {
@@ -89,21 +119,56 @@ fn parse(
                 )?);
             }
             "--list" => list = true,
+            "--download-bridge" => download = true,
+            "--force" => force = true,
+            "--bridge" => {
+                if bridge == Some(false) {
+                    return Err(format!(
+                        "--bridge cannot be combined with --no-bridge\n{}",
+                        usage()
+                    ));
+                }
+                bridge = Some(true);
+            }
+            "--no-bridge" => {
+                if bridge == Some(true) {
+                    return Err(format!(
+                        "--bridge cannot be combined with --no-bridge\n{}",
+                        usage()
+                    ));
+                }
+                bridge = Some(false);
+            }
             "--help" | "-h" => return Ok(Command::Help),
             other => return Err(format!("unknown argument: {other}\n{}", usage())),
         }
     }
 
-    if list && (server.is_some() || token.is_some() || remove.is_some()) {
+    if download {
+        if list || remove.is_some() || server.is_some() || token.is_some() || bridge.is_some() {
+            return Err(format!(
+                "--download-bridge cannot be combined with other flags\n{}",
+                usage()
+            ));
+        }
+
+        return Ok(Command::DownloadBridge { force });
+    }
+
+    if force {
+        return Err(format!("--force needs --download-bridge\n{}", usage()));
+    }
+
+    if list && (server.is_some() || token.is_some() || remove.is_some() || bridge.is_some()) {
         return Err(format!(
             "--list cannot be combined with other flags\n{}",
             usage()
         ));
     }
 
-    if remove.is_some() && (server.is_some() || token.is_some()) {
+    if remove.is_some() && (server.is_some() || token.is_some() || bridge.is_some()) {
         return Err(format!(
-            "--remove cannot be combined with --server or --token\n{}",
+            "--remove cannot be combined with --server, --token, --bridge, or --no-bridge\n{}",
             usage()
         ));
     }
@@ -123,7 +188,21 @@ fn parse(
         (None, Some(_), _) => return Err("--token needs --server".to_string()),
     };
 
-    Ok(Command::Start { upsert })
+    if let Some(enabled) = bridge {
+        if upsert.is_none() {
+            return Ok(Command::SetBridge(enabled));
+        }
+
+        return Ok(Command::Start {
+            upsert,
+            bridge: Some(enabled),
+        });
+    }
+
+    Ok(Command::Start {
+        upsert,
+        bridge: None,
+    })
 }
 
 fn env_pair() -> Result<Option<ServerLink>, String> {
@@ -191,19 +270,25 @@ fn config_dir() -> Result<PathBuf, String> {
     }
 }
 
-fn load_from(path: &Path) -> Result<Vec<ServerLink>, String> {
+fn load_from(path: &Path) -> Result<Config, String> {
     match fs::read_to_string(path) {
         Ok(text) => {
             let stored: Stored = serde_json::from_str(&text)
                 .map_err(|error| format!("invalid config {}: {error}", path.display()))?;
-            Ok(stored.servers)
+            Ok(Config {
+                servers: stored.servers,
+                bridge: stored.bridge,
+            })
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Config {
+            servers: Vec::new(),
+            bridge: true,
+        }),
         Err(error) => Err(format!("cannot read {}: {error}", path.display())),
     }
 }
 
-fn save_to(path: &Path, servers: &[ServerLink]) -> Result<(), String> {
+fn save_to(path: &Path, config: &Config) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)
             .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
@@ -211,7 +296,8 @@ fn save_to(path: &Path, servers: &[ServerLink]) -> Result<(), String> {
     }
 
     let stored = Stored {
-        servers: servers.to_vec(),
+        servers: config.servers.clone(),
+        bridge: config.bridge,
     };
     let text = serde_json::to_string_pretty(&stored)
         .map_err(|error| format!("cannot encode config: {error}"))?;
@@ -261,7 +347,10 @@ mod tests {
     #[test]
     fn start_without_args_uses_saved_servers() {
         match parse(args(&[]), None).unwrap() {
-            Command::Start { upsert } => assert!(upsert.is_none()),
+            Command::Start { upsert, bridge } => {
+                assert!(upsert.is_none());
+                assert!(bridge.is_none());
+            }
             _ => panic!("expected start"),
         }
     }
@@ -274,7 +363,10 @@ mod tests {
         )
         .unwrap()
         {
-            Command::Start { upsert: Some(link) } => {
+            Command::Start {
+                upsert: Some(link),
+                bridge: None,
+            } => {
                 assert_eq!(link.server, "https://chat.example");
                 assert_eq!(link.token, "abc");
             }
@@ -292,6 +384,29 @@ mod tests {
         match parse(args(&["--list"]), None).unwrap() {
             Command::List => {}
             _ => panic!("expected list"),
+        }
+    }
+
+    #[test]
+    fn download_and_bridge_flags_are_separate_commands() {
+        match parse(args(&["--download-bridge"]), None).unwrap() {
+            Command::DownloadBridge { force } => assert!(!force),
+            _ => panic!("expected download"),
+        }
+
+        match parse(args(&["--download-bridge", "--force"]), None).unwrap() {
+            Command::DownloadBridge { force } => assert!(force),
+            _ => panic!("expected forced download"),
+        }
+
+        match parse(args(&["--no-bridge"]), None).unwrap() {
+            Command::SetBridge(false) => {}
+            _ => panic!("expected disable"),
+        }
+
+        match parse(args(&["--bridge"]), None).unwrap() {
+            Command::SetBridge(true) => {}
+            _ => panic!("expected enable"),
         }
     }
 
@@ -329,17 +444,43 @@ mod tests {
             .as_nanos();
         let dir = env::temp_dir().join(format!("sharkord-rpc-helper-test-{nanos}"));
         let path = dir.join("config.json");
-        let servers = vec![ServerLink {
-            server: "https://chat.example".into(),
-            token: "secret".into(),
-        }];
+        let config = Config {
+            servers: vec![ServerLink {
+                server: "https://chat.example".into(),
+                token: "secret".into(),
+            }],
+            bridge: false,
+        };
 
-        save_to(&path, &servers).unwrap();
+        save_to(&path, &config).unwrap();
         let loaded = load_from(&path).unwrap();
         let _ = fs::remove_dir_all(&dir);
 
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].server, "https://chat.example");
-        assert_eq!(loaded[0].token, "secret");
+        assert_eq!(loaded.servers.len(), 1);
+        assert_eq!(loaded.servers[0].server, "https://chat.example");
+        assert_eq!(loaded.servers[0].token, "secret");
+        assert!(!loaded.bridge);
+    }
+
+    #[test]
+    fn old_config_without_bridge_keeps_injection_on() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("sharkord-rpc-helper-old-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{"servers":[{"server":"https://chat.example","token":"secret"}]}"#,
+        )
+        .unwrap();
+
+        let loaded = load_from(&path).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(loaded.servers.len(), 1);
+        assert!(loaded.bridge);
     }
 }

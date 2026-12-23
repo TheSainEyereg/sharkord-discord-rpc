@@ -1,9 +1,12 @@
 mod activity;
 mod api;
+mod bridge;
 mod config;
 mod discord;
 mod frame;
 mod ipc;
+#[cfg(target_os = "linux")]
+mod proton;
 
 use crate::api::Api;
 use crate::config::Command;
@@ -23,35 +26,56 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         Command::List => {
-            for link in config::load()? {
+            for link in config::load()?.servers {
                 println!("{}", link.server);
             }
             Ok(())
         }
         Command::Remove(server) => {
-            let mut servers = config::load()?;
-            config::remove(&mut servers, &server)?;
-            config::save(&servers)?;
+            let mut stored = config::load()?;
+            config::remove(&mut stored.servers, &server)?;
+            config::save(&stored)?;
             Ok(())
         }
-        Command::Start { upsert } => {
-            let mut servers = config::load()?;
+        Command::DownloadBridge { force } => crate::bridge::download(force),
+        Command::SetBridge(enabled) => {
+            let mut stored = config::load()?;
+            stored.bridge = enabled;
+            config::save(&stored)?;
+            if enabled {
+                eprintln!("Proton/Wine injection on");
+            } else {
+                eprintln!("Proton/Wine injection off");
+            }
+            Ok(())
+        }
+        Command::Start { upsert, bridge } => {
+            let mut stored = config::load()?;
 
-            if let Some(link) = upsert {
-                config::upsert(&mut servers, link);
-                config::save(&servers)?;
+            if let Some(enabled) = bridge {
+                stored.bridge = enabled;
             }
 
-            if servers.is_empty() {
+            if let Some(link) = upsert.clone() {
+                config::upsert(&mut stored.servers, link);
+            }
+
+            if upsert.is_some() || bridge.is_some() {
+                config::save(&stored)?;
+            }
+
+            if stored.servers.is_empty() {
                 return Err(format!("no servers linked\n{}", config::usage()));
             }
 
             eprintln!("sharkord-rpc-helper {}", env!("CARGO_PKG_VERSION"));
-            for link in &servers {
+            for link in &stored.servers {
                 eprintln!("{}", link.server);
             }
 
-            let api = Api::new(&servers);
+            let api = Api::new(&stored.servers);
+            #[cfg(target_os = "linux")]
+            proton::start(stored.bridge);
             ipc::serve(api, Discord::new()).map_err(|error| format!("ipc server failed: {error}"))
         }
     }
