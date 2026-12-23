@@ -9,6 +9,8 @@ use crate::config::ServerLink;
 struct Target {
     activity_url: String,
     ping_url: String,
+    application_url: String,
+    detectable_url: String,
     token: String,
     server: String,
 }
@@ -22,7 +24,7 @@ pub struct Api {
 impl Api {
     pub fn new(servers: &[ServerLink]) -> Self {
         let agent: Agent = Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(60)))
             .build()
             .into();
 
@@ -33,6 +35,14 @@ impl Api {
                 .map(|link| Target {
                     activity_url: format!("{}/plugins/sharkord-rpc/activity", link.server),
                     ping_url: format!("{}/plugins/sharkord-rpc/ping", link.server),
+                    application_url: format!(
+                        "{}/plugins/sharkord-rpc/discord/application",
+                        link.server
+                    ),
+                    detectable_url: format!(
+                        "{}/plugins/sharkord-rpc/discord/detectable",
+                        link.server
+                    ),
                     token: link.token.clone(),
                     server: link.server.clone(),
                 })
@@ -52,6 +62,62 @@ impl Api {
 
     pub fn ping(&self) -> Result<(), String> {
         self.fan_out(|target| self.post(&target.ping_url, &target.token, json!({})))
+    }
+
+    pub fn application_rpc(&self, client_id: &str) -> Result<Value, String> {
+        self.first_json(|target| {
+            self.get_json(
+                &format!("{}/{client_id}", target.application_url),
+                &target.token,
+                1024 * 1024,
+            )
+        })
+    }
+
+    pub fn detectable(&self) -> Result<(Value, Value), String> {
+        let body = self.first_json(|target| {
+            self.get_json(&target.detectable_url, &target.token, 32 * 1024 * 1024)
+        })?;
+        let apps = body
+            .get("apps")
+            .cloned()
+            .ok_or_else(|| "detectable apps missing".to_string())?;
+        let exclusions = body
+            .get("exclusions")
+            .cloned()
+            .unwrap_or_else(|| json!({ "executables": [], "patterns": [] }));
+
+        Ok((apps, exclusions))
+    }
+
+    fn first_json(&self, send: impl Fn(&Target) -> Result<Value, String>) -> Result<Value, String> {
+        let mut errors = Vec::new();
+
+        for target in &self.targets {
+            match send(target) {
+                Ok(value) => return Ok(value),
+                Err(error) => errors.push(format!("{}: {error}", target.server)),
+            }
+        }
+
+        Err(errors.join("; "))
+    }
+
+    fn get_json(&self, url: &str, token: &str, limit: u64) -> Result<Value, String> {
+        let mut response = self
+            .agent
+            .get(url)
+            .header("Authorization", &format!("Bearer {token}"))
+            .call()
+            .map_err(|error| error.to_string())?;
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()
+            .map_err(|error| error.to_string())?;
+
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
     }
 
     fn fan_out(&self, send: impl Fn(&Target) -> Result<(), String>) -> Result<(), String> {

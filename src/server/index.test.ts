@@ -12,8 +12,10 @@ const mockCtx = () => {
 		routeCtx: { userId?: number }
 	) => unknown>();
 
-	const actions = new Map<string, (ctx: { userId: number }) => Promise<unknown>>();
+	const actions = new Map<string, (ctx: { userId: number }, payload?: unknown) => Promise<unknown>>();
 	const store = new Map<number, { helperToken?: string }>();
+	const storage = new Map<string, unknown>();
+	const errors: string[] = [];
 	const pushes: unknown[] = [];
 	let enabled = false;
 
@@ -27,7 +29,9 @@ const mockCtx = () => {
 			log(message: string) {
 				logs.push(message);
 			},
-			error() {}
+			error(message: string) {
+				errors.push(message);
+			}
 		},
 		http: {
 			get(
@@ -54,9 +58,17 @@ const mockCtx = () => {
 		actions: {
 			register(action: {
 				name: string;
-				executes: (ctx: { userId: number }) => Promise<unknown>;
+				executes: (ctx: { userId: number }, payload?: unknown) => Promise<unknown>;
 			}) {
 				actions.set(action.name, action.executes);
+			}
+		},
+		storage: {
+			async get(key: string) {
+				return storage.get(key);
+			},
+			async set(key: string, value: unknown) {
+				storage.set(key, value);
 			}
 		},
 		userData: {
@@ -97,9 +109,11 @@ const mockCtx = () => {
 	return {
 		ctx,
 		logs,
+		errors,
 		routes,
 		actions,
 		store,
+		storage,
 		pushes,
 		enabled: () =>
 			enabled
@@ -235,4 +249,158 @@ test("GET /presence hides join secrets from other members", async () => {
 	expect((other.json() as { users: { activities: { secrets?: unknown }[] }[] }).users[0]?.activities[0]?.secrets).toBeUndefined();
 
 	onUnload();
+});
+
+test("Discord API proxy stays off until an admin enables it", async () => {
+	const mock = mockCtx();
+
+	await onLoad(mock.ctx as TPluginCtx);
+
+	const { token } = await mock.actions.get("linkHelper")?.({ userId: 7 }) as { token: string };
+	const reply = mockRes();
+	const req = mockReq(token, "");
+
+	req.url = "/discord/application/1506330530394804254";
+
+	await mock.routes.get("GET /discord/application/*")?.(req, reply.res, {});
+
+	expect(reply.status()).toBe(403);
+
+	onUnload();
+});
+
+test("enabled Discord API proxy returns the application card", async () => {
+	const mock = mockCtx();
+	const original = globalThis.fetch;
+
+	globalThis.fetch = (async () =>
+		new Response(JSON.stringify({
+			id: "1506330530394804254",
+			name: "Casualties Unknown"
+		}), { status: 200 })) as unknown as typeof fetch;
+
+	try {
+		await onLoad(mock.ctx as TPluginCtx);
+		await mock.actions.get("saveDiscordApiSettings")?.(
+			{ userId: 1 },
+			{
+				enabled: true,
+				rateLimit: 30,
+				useProxy: false,
+				proxyUrl: ""
+			}
+		);
+
+		const { token } = await mock.actions.get("linkHelper")?.({ userId: 7 }) as { token: string };
+		const reply = mockRes();
+		const req = mockReq(token, "");
+
+		req.url = "/discord/application/1506330530394804254";
+
+		await mock.routes.get("GET /discord/application/*")?.(req, reply.res, {});
+
+		expect(reply.status()).toBe(200);
+		expect(reply.json()).toEqual({
+			id: "1506330530394804254",
+			name: "Casualties Unknown"
+		});
+	} finally {
+		globalThis.fetch = original;
+		onUnload();
+	}
+});
+
+test("enabled Discord API proxy returns DetectableDB", async () => {
+	const mock = mockCtx();
+	const original = globalThis.fetch;
+
+	globalThis.fetch = (async (input: RequestInfo | URL) => {
+		const url = String(input);
+
+		if (url.endsWith("/applications/detectable"))
+			return new Response(JSON.stringify([{
+				id: "1506330530394804254",
+				name: "Casualties Unknown"
+			}]), { status: 200 });
+
+		return new Response(JSON.stringify({
+			executables: [],
+			patterns: []
+		}), { status: 200 });
+	}) as unknown as typeof fetch;
+
+	try {
+		await onLoad(mock.ctx as TPluginCtx);
+		await mock.actions.get("saveDiscordApiSettings")?.(
+			{ userId: 1 },
+			{
+				enabled: true,
+				rateLimit: 30,
+				useProxy: false,
+				proxyUrl: ""
+			}
+		);
+
+		const { token } = await mock.actions.get("linkHelper")?.({ userId: 7 }) as { token: string };
+		const reply = mockRes();
+
+		await mock.routes.get("GET /discord/detectable")?.(mockReq(token, ""), reply.res, {});
+
+		expect(reply.status()).toBe(200);
+		expect(reply.json()).toEqual({
+			apps: [{
+				id: "1506330530394804254",
+				name: "Casualties Unknown"
+			}],
+			exclusions: {
+				executables: [],
+				patterns: []
+			}
+		});
+	} finally {
+		globalThis.fetch = original;
+		onUnload();
+	}
+});
+
+test("Discord API proxy rate-limits each helper token", async () => {
+	const mock = mockCtx();
+	const original = globalThis.fetch;
+
+	globalThis.fetch = (async () =>
+		new Response(JSON.stringify({
+			id: "1506330530394804254",
+			name: "Casualties Unknown"
+		}), { status: 200 })) as unknown as typeof fetch;
+
+	try {
+		await onLoad(mock.ctx as TPluginCtx);
+		await mock.actions.get("saveDiscordApiSettings")?.(
+			{ userId: 1 },
+			{
+				enabled: true,
+				rateLimit: 1,
+				useProxy: false,
+				proxyUrl: ""
+			}
+		);
+
+		const { token } = await mock.actions.get("linkHelper")?.({ userId: 7 }) as { token: string };
+		const first = mockRes();
+		const second = mockRes();
+		const firstReq = mockReq(token, "");
+		const secondReq = mockReq(token, "");
+
+		firstReq.url = "/discord/application/1506330530394804254";
+		secondReq.url = "/discord/application/1506330530394804254";
+
+		await mock.routes.get("GET /discord/application/*")?.(firstReq, first.res, {});
+		await mock.routes.get("GET /discord/application/*")?.(secondReq, second.res, {});
+
+		expect(first.status()).toBe(200);
+		expect(second.status()).toBe(429);
+	} finally {
+		globalThis.fetch = original;
+		onUnload();
+	}
 });

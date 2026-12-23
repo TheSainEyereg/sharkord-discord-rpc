@@ -57,7 +57,7 @@ fn load_db(discord: &Discord, allow_cache: bool) -> Result<(DetectableDb, Durati
         }
     }
 
-    match discord.fetch_detectable() {
+    match discord.fetch_detectable_or_server() {
         Ok(db) => {
             if let Err(error) = detectable::save_cache(&db) {
                 eprintln!("cannot save detectable cache: {error}");

@@ -49,7 +49,7 @@ The helper also scans processes against Discord DetectableDB, including Steam Ap
 sharkord-rpc-helper --clear-detectable-cache
 ```
 
-This deletes the cache and starts the helper, which downloads the list again. If Discord is unreachable and there is no cache, scanned activity is skipped. RPC still works. A missing game name is sent as the Client ID.
+This deletes the cache and starts the helper, which downloads the list again. If Discord is unreachable, the helper asks a linked Sharkord server. The server answers only when an admin has turned on Discord API in the plugin settings. If that also fails and there is no cache, scanned activity is skipped. RPC still works. A missing game name is sent as the Client ID.
 
 ## Proton and Wine
 
@@ -68,7 +68,7 @@ If the game is already running, restart it.
 
 The bridge runs on Proton 9, Proton 11.0, and Proton-GE. Wine 11.5 or newer needs Staging.
 
-If a game sends `SET_ACTIVITY` without a name, the helper looks up the application name from Discord and caches it for the rest of the process.
+If a game sends `SET_ACTIVITY` without a name, the helper looks up the application name from Discord and caches it for the rest of the process. If Discord is unreachable, the helper asks a linked Sharkord server. The server answers only when an admin has turned on Discord API in the plugin settings.
 
 Rebuild the helper and start it again after you update it.
 

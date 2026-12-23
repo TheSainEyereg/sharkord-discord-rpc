@@ -58,6 +58,13 @@ type TUserData = {
 	helperToken?: string;
 };
 
+type TDiscordApiSettings = {
+	enabled: boolean;
+	rateLimit: number;
+	useProxy: boolean;
+	proxyUrl: string;
+};
+
 type TPresencePush = {
 	userId: number;
 	activities: TActivity[];
@@ -67,6 +74,9 @@ type TSharkord = {
 	actions: {
 		linkHelper: { payload: Record<string, never>; response: { token: string } };
 		unlinkHelper: { payload: Record<string, never>; response: { linked: boolean } };
+		getDiscordApiSettings: { payload: Record<string, never>; response: TDiscordApiSettings };
+		saveDiscordApiSettings: { payload: TDiscordApiSettings; response: TDiscordApiSettings };
+		checkDiscordApi: { payload: Record<string, never>; response: { ok: boolean } };
 	};
 	userData: TUserData;
 	push: TPresencePush;
@@ -79,6 +89,7 @@ export type {
 	TActivityParty,
 	TActivitySecrets,
 	TActivityTimestamps,
+	TDiscordApiSettings,
 	TPresencePush,
 	TPresenceUpdate,
 	TSharkord,

@@ -26,7 +26,13 @@ declare const useUserData: <C extends TPluginContract>() => {
 	save: (data: TContractUserData<C>) => Promise<void>;
 };
 
+declare const useToast: () => {
+	success(message: string): string | undefined;
+	error(message: string): string | undefined;
+};
+
 export {
 	createCallAction,
+	useToast,
 	useUserData
 };

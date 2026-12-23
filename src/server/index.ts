@@ -1,7 +1,18 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { activitySummary, parsePresenceUpdate, withoutSecrets } from "../activity";
-import type { TActivity, TPresencePush, TSharkord, TUserData } from "../contract";
+import type { TActivity, TDiscordApiSettings, TPresencePush, TSharkord, TUserData } from "../contract";
+import {
+	STORAGE_KEY,
+	allowRequest,
+	applicationIdFromUrl,
+	checkDiscord,
+	clearRateLimit,
+	fetchJson,
+	parseSettings,
+	redactProxy,
+	settingsError
+} from "./discord-api";
 import { bearerToken, readBody, sendJson } from "./http";
 
 const HEARTBEAT_MS = 45_000;
@@ -35,11 +46,17 @@ export type TPluginCtx = {
 	actions: {
 		register(action: {
 			name: keyof TSharkord["actions"];
+			requiresNativePermission?: string;
+			logPayload?: boolean;
 			executes: (
 				ctx: { userId: number },
 				payload: unknown
 			) => Promise<unknown>;
 		}): void;
+	};
+	storage: {
+		get(key: string): Promise<unknown>;
+		set(key: string, value: unknown): Promise<void>;
 	};
 	userData: {
 		get(userId: number): Promise<TUserData>;
@@ -69,6 +86,7 @@ type TLivePresence = {
 
 const tokens = new Map<string, number>();
 const presence = new Map<number, TLivePresence>();
+let discordApi = parseSettings(undefined);
 let stopExpiry: (() => void) | undefined;
 
 const newToken = () =>
@@ -208,6 +226,97 @@ const handlePresence = (
 	sendJson(res, 200, { users });
 };
 
+const loadDiscordApi = async (ctx: TPluginCtx) => {
+	discordApi = parseSettings(await ctx.storage.get(STORAGE_KEY));
+};
+
+const helperToken = (req: IncomingMessage) => {
+	const token = bearerToken(req);
+
+	if (!token || !tokens.has(token))
+		return undefined;
+
+	return token;
+};
+
+const guardDiscordApi = (
+	req: IncomingMessage,
+	res: ServerResponse
+) => {
+	const token = helperToken(req);
+
+	if (!token) {
+		sendJson(res, 401, { error: "invalid helper token" });
+
+		return undefined;
+	}
+
+	if (!discordApi.enabled) {
+		sendJson(res, 403, { error: "discord api proxy is off" });
+
+		return undefined;
+	}
+
+	if (!allowRequest(token, discordApi.rateLimit)) {
+		sendJson(res, 429, { error: "discord api rate limit" });
+
+		return undefined;
+	}
+
+	return token;
+};
+
+const handleDiscordApplication = async (
+	ctx: TPluginCtx,
+	req: IncomingMessage,
+	res: ServerResponse
+) => {
+	if (!guardDiscordApi(req, res))
+		return;
+
+	const clientId = applicationIdFromUrl(req.url);
+
+	if (!clientId) {
+		sendJson(res, 400, { error: "invalid application id" });
+
+		return;
+	}
+
+	try {
+		const body = await fetchJson(discordApi, `/applications/${clientId}/rpc`);
+
+		sendJson(res, 200, body);
+	} catch (error) {
+		ctx.logger.error(`discord application lookup failed: ${redactProxy(String(error), discordApi)}`);
+		sendJson(res, 502, { error: "discord api request failed" });
+	}
+};
+
+const handleDiscordDetectable = async (
+	ctx: TPluginCtx,
+	req: IncomingMessage,
+	res: ServerResponse
+) => {
+	if (!guardDiscordApi(req, res))
+		return;
+
+	try {
+		const apps = await fetchJson(discordApi, "/applications/detectable");
+		let exclusions: unknown = { executables: [], patterns: [] };
+
+		try {
+			exclusions = await fetchJson(discordApi, "/games/detectable/exclusions");
+		} catch (error) {
+			ctx.logger.error(`discord detectable exclusions failed: ${redactProxy(String(error), discordApi)}`);
+		}
+
+		sendJson(res, 200, { apps, exclusions });
+	} catch (error) {
+		ctx.logger.error(`discord detectable lookup failed: ${redactProxy(String(error), discordApi)}`);
+		sendJson(res, 502, { error: "discord api request failed" });
+	}
+};
+
 const expireStale = async (ctx: TPluginCtx) => {
 	const cutoff = Date.now() - HEARTBEAT_MS;
 
@@ -227,6 +336,7 @@ const expireStale = async (ctx: TPluginCtx) => {
 async function onLoad(ctx: TPluginCtx) {
 	ctx.ui.enable();
 	await loadTokens(ctx);
+	await loadDiscordApi(ctx);
 
 	ctx.actions.register({
 		name: "linkHelper",
@@ -256,12 +366,62 @@ async function onLoad(ctx: TPluginCtx) {
 		}
 	});
 
+	ctx.actions.register({
+		name: "getDiscordApiSettings",
+		requiresNativePermission: "MANAGE_PLUGINS",
+		async executes() {
+			return discordApi;
+		}
+	});
+
+	ctx.actions.register({
+		name: "saveDiscordApiSettings",
+		requiresNativePermission: "MANAGE_PLUGINS",
+		logPayload: false,
+		async executes(_actionCtx, payload) {
+			const next = parseSettings(payload);
+			const error = settingsError(next);
+
+			if (error) {
+				ctx.logger.error(`discord api settings rejected: ${error}`);
+
+				throw new Error(error);
+			}
+
+			discordApi = next;
+
+			await ctx.storage.set(STORAGE_KEY, next);
+
+			return next;
+		}
+	});
+
+	ctx.actions.register({
+		name: "checkDiscordApi",
+		requiresNativePermission: "MANAGE_PLUGINS",
+		async executes() {
+			try {
+				await checkDiscord(discordApi);
+
+				return { ok: true };
+			} catch (error) {
+				ctx.logger.error(`discord api check failed: ${redactProxy(String(error), discordApi)}`);
+
+				return { ok: false };
+			}
+		}
+	});
+
 	ctx.http.post("/activity", (req, res) =>
 		handleActivity(ctx, req, res));
 	ctx.http.post("/ping", (req, res) =>
 		handlePing(req, res));
 	ctx.http.get("/presence", (req, res, routeCtx) =>
 		handlePresence(req, res, routeCtx), { auth: true });
+	ctx.http.get("/discord/application/*", (req, res) =>
+		handleDiscordApplication(ctx, req, res));
+	ctx.http.get("/discord/detectable", (req, res) =>
+		handleDiscordDetectable(ctx, req, res));
 
 	stopExpiry = ctx.tasks.register({
 		name: "expire-presence",
@@ -278,6 +438,8 @@ function onUnload() {
 	stopExpiry = undefined;
 	tokens.clear();
 	presence.clear();
+	discordApi = parseSettings(undefined);
+	clearRateLimit();
 }
 
 export {
@@ -287,3 +449,5 @@ export {
 	presence,
 	tokens
 };
+
+export type { TDiscordApiSettings };

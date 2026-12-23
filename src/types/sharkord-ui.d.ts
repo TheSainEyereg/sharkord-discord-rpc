@@ -1,6 +1,7 @@
 import type {
 	ButtonHTMLAttributes,
 	InputHTMLAttributes,
+	LabelHTMLAttributes,
 	ReactNode
 } from "react";
 
@@ -16,12 +17,32 @@ type TGroupProps = {
 	className?: string;
 };
 
+type TSwitchProps = {
+	checked?: boolean;
+	onCheckedChange?: (checked: boolean) => void;
+	disabled?: boolean;
+	className?: string;
+};
+
+type TSettingsSectionProps = {
+	title: ReactNode;
+	description?: string;
+	children?: ReactNode;
+	className?: string;
+};
+
 declare const Button: (props: TButtonProps) => ReactNode;
 declare const Group: (props: TGroupProps) => ReactNode;
 declare const Input: (props: InputHTMLAttributes<HTMLInputElement>) => ReactNode;
+declare const Label: (props: LabelHTMLAttributes<HTMLLabelElement>) => ReactNode;
+declare const SettingsSection: (props: TSettingsSectionProps) => ReactNode;
+declare const Switch: (props: TSwitchProps) => ReactNode;
 
 export {
 	Button,
 	Group,
-	Input
+	Input,
+	Label,
+	SettingsSection,
+	Switch
 };

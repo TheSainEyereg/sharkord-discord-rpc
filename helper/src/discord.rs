@@ -5,16 +5,18 @@ use std::time::Duration;
 use serde_json::Value;
 use ureq::Agent;
 
+use crate::api::Api;
 use crate::detectable::{self, DetectableDb};
 
 #[derive(Clone)]
 pub struct Discord {
     agent: Agent,
     names: Arc<Mutex<HashMap<String, String>>>,
+    api: Api,
 }
 
 impl Discord {
-    pub fn new() -> Self {
+    pub fn new(api: Api) -> Self {
         let agent: Agent = Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
             .build()
@@ -23,6 +25,7 @@ impl Discord {
         Self {
             agent,
             names: Arc::new(Mutex::new(HashMap::new())),
+            api,
         }
     }
 
@@ -42,7 +45,21 @@ impl Discord {
             }
             Err(error) => {
                 eprintln!("discord application lookup failed: {error}");
-                None
+                match self.api.application_rpc(client_id) {
+                    Ok(body) => {
+                        if let Some(name) = name_from_rpc(&body) {
+                            self.store(client_id, name.clone());
+                            Some(name)
+                        } else {
+                            eprintln!("server application lookup returned no name");
+                            None
+                        }
+                    }
+                    Err(server_error) => {
+                        eprintln!("server application lookup failed: {server_error}");
+                        None
+                    }
+                }
             }
         }
     }
@@ -83,6 +100,17 @@ impl Discord {
         });
 
         detectable::parse_download(&apps, &exclusions)
+    }
+
+    pub fn fetch_detectable_or_server(&self) -> Result<DetectableDb, String> {
+        match self.fetch_detectable() {
+            Ok(db) => Ok(db),
+            Err(error) => {
+                eprintln!("discord detectable lookup failed: {error}");
+                let (apps, exclusions) = self.api.detectable()?;
+                detectable::parse_download(&apps, &exclusions)
+            }
+        }
     }
 
     fn fetch_application_name(&self, client_id: &str) -> Result<String, String> {

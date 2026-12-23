@@ -86,7 +86,8 @@ fn run() -> Result<(), String> {
             let api = Api::new(&stored.servers);
             #[cfg(target_os = "linux")]
             proton::start(stored.bridge);
-            ipc::serve(api, Discord::new()).map_err(|error| format!("ipc server failed: {error}"))
+            ipc::serve(api.clone(), Discord::new(api))
+                .map_err(|error| format!("ipc server failed: {error}"))
         }
     }
 }
