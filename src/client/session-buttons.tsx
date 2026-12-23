@@ -159,7 +159,7 @@ export function SessionInbox({ sessions }: { sessions: TSessionNotice[] }) {
 	return (
 		<Popover>
 			<PopoverTrigger asChild>
-				<Button aria-label="Game requests" title="Game requests" variant="secondary" className="h-7 px-2">
+				<Button aria-label="Game requests" title="Game requests" variant="secondary" className="rpc-inbox h-7 px-2">
 					<AskIcon />
 					{sessions.length}
 				</Button>

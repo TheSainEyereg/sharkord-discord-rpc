@@ -8,6 +8,42 @@
 	display: none;
 }
 
+.rpc-control-anchor {
+	display: none;
+}
+
+.rpc-own-status {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--muted-foreground);
+	font-size: 0.75rem;
+}
+
+.rpc-own-status::before {
+	content: "·";
+	margin-inline: 0.25rem;
+}
+
+.rpc-own-logo {
+	display: grid;
+	flex: none;
+	width: 20px;
+	height: 20px;
+	margin-inline-start: 0.25rem;
+	margin-inline-end: 0.125rem;
+}
+
+.rpc-own-logo .rpc-icon {
+	width: 20px;
+	height: 20px;
+}
+
+.rpc-inbox {
+	margin-inline-end: 0.125rem;
+}
+
 .rpc-trigger.rpc-short {
 	min-width: 0;
 	max-width: min(45%, 14ch);

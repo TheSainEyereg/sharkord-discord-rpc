@@ -9,6 +9,7 @@ import type {
 
 type TButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 	asChild?: boolean;
+	size?: "icon" | "sm";
 	variant?: "default" | "outline" | "secondary" | "ghost" | "danger" | "link";
 };
 

@@ -9,7 +9,7 @@ import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwor
 import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
 import styles from "./presence.css" with { type: "text" };
 
-type Slot = { userId: number; kind: "short" | "voice" | "badge" | "profile" | "hint" | "actions" | "inbox" };
+type Slot = { userId: number; kind: "short" | "voice" | "control" | "badge" | "profile" | "hint" | "actions" | "inbox" };
 
 // Sharkord mounts slots outside Background. Only Background renders their contents.
 let nextTarget = 0;
@@ -53,6 +53,68 @@ export const ShortActivity = ({ userId }: { userId: number }) =>
 
 export const VoiceIcon = ({ userId }: { userId: number }) =>
 	<Target userId={userId} kind="voice" />;
+
+const userPanel = (anchor: HTMLElement) =>
+	anchor.parentElement?.querySelector<HTMLElement>(":scope > [data-slot='popover-trigger']") ?? null;
+
+const ownHost = (panel: HTMLElement) => {
+	const statusRow = panel.querySelector(":scope > .flex-col > div");
+	let status = statusRow?.querySelector<HTMLElement>(":scope > [data-rpc-status]");
+	let logo = panel.querySelector<HTMLElement>(":scope > [data-rpc-logo]");
+
+	if (statusRow && !status) {
+		status = document.createElement("span");
+		status.dataset.rpcStatus = "";
+		status.className = "rpc-own-status";
+		statusRow.appendChild(status);
+	}
+
+	if (!logo) {
+		logo = document.createElement("span");
+		logo.dataset.rpcLogo = "";
+		logo.className = "rpc-own-logo";
+		panel.appendChild(logo);
+	}
+
+	return status && logo ? { status, logo } : null;
+};
+
+const clearOwnHost = (panel: HTMLElement | null) => {
+	panel?.querySelector("[data-rpc-status]")?.remove();
+	panel?.querySelector("[data-rpc-logo]")?.remove();
+};
+
+export const ControlIcon = ({ userId }: { userId: number }) => {
+	const attach = useCallback((node: HTMLElement | null) => {
+		if (!node)
+			return;
+
+		targets.set(node, { userId, kind: "control", key: String(nextTarget++) });
+
+		const panel = userPanel(node);
+
+		const observer = new MutationObserver(() => {
+			const host = userPanel(node);
+
+			if (host && !host.querySelector("[data-rpc-logo]") && snapshot.get(userId)?.length)
+				redraw?.();
+		});
+
+		if (panel)
+			observer.observe(panel, { childList: true, subtree: true });
+
+		redraw?.();
+
+		return () => {
+			observer.disconnect();
+			clearOwnHost(userPanel(node));
+			targets.delete(node);
+			redraw?.();
+		};
+	}, [userId]);
+
+	return <span ref={attach} className="rpc-control-anchor" />;
+};
 
 export const VoiceBadge = ({ userId }: { userId: number }) =>
 	<Target userId={userId} kind="badge" />;
@@ -298,6 +360,27 @@ export function Background() {
 	const portals = [];
 
 	for (const [node, slot] of targets) {
+		if (slot.kind === "control") {
+			const panel = userPanel(node);
+			const activity = snapshot.get(slot.userId)?.[0];
+			const host = panel && activity ? ownHost(panel) : null;
+
+			if (!host || !activity) {
+				clearOwnHost(panel);
+
+				continue;
+			}
+
+			portals.push(createPortal(shortLabel(activity), host.status, `${slot.key}-status`));
+			portals.push(createPortal(
+				<span className="rpc-icon"><ActivityIcon activity={activity} /></span>,
+				host.logo,
+				`${slot.key}-logo`
+			));
+
+			continue;
+		}
+
 		const children = content(slot, ownUserId);
 
 		if (children)
