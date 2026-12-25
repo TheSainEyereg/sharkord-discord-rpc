@@ -66,7 +66,7 @@ function DownloadHelper() {
 
 	return (
 		<>
-			<p className="text-sm text-muted-foreground">RPC Helper is not connected</p>
+			<p className="text-sm text-muted-foreground">RPC helper is not connected</p>
 			<p className="text-sm text-muted-foreground">It may not be installed or running.</p>
 			<Button asChild size="sm">
 				<a href={downloadUrl} target="_blank" rel="noopener noreferrer">Download</a>

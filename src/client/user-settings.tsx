@@ -3,10 +3,12 @@ import { createCallAction, useUserData } from "@sharkord/plugin-sdk/client";
 import { useState } from "react";
 import type { TSharkord } from "../contract";
 import { githubUrl } from "../releases";
+import { useHelperDownloadUrl } from "./releases";
 
 const callAction = createCallAction<TSharkord>();
 
 const UserSettings = () => {
+	const downloadUrl = useHelperDownloadUrl();
 	const { data, loading, save } = useUserData<TSharkord>();
 	const [token, setToken] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -47,7 +49,7 @@ const UserSettings = () => {
 				</a>
 			</Button>
 			<Group
-				label="RPC Helper"
+				label="RPC helper"
 				description="Run the helper on the same computer as the game. Stop the official Discord client if it already owns the local RPC socket."
 			>
 				{linked
@@ -79,6 +81,11 @@ const UserSettings = () => {
 							Link helper
 						</Button>
 					)}
+				<Button asChild>
+					<a href={downloadUrl} target="_blank" rel="noopener noreferrer">
+						Download latest RPC helper
+					</a>
+				</Button>
 			</Group>
 		</>
 	);
