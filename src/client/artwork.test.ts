@@ -116,3 +116,190 @@ test("the shared artwork loader proxies Discord images and metadata, then releas
 		revoke.mockRestore();
 	}
 });
+
+test("a failed artwork request retries after 5s, then 10s", async () => {
+	const timers = spyOn(globalThis, "setTimeout");
+
+	const request = spyOn(globalThis, "fetch")
+		.mockRejectedValueOnce(new Error("offline"))
+		.mockRejectedValueOnce(new Error("offline"))
+		.mockResolvedValueOnce(Response.json({
+			icon: "0123456789abcdef0123456789abcdef"
+		}));
+
+	const retry = async (delay: number) => {
+		const index = timers.mock.calls.findLastIndex(([, wait]) =>
+			wait === delay);
+
+		clearTimeout(timers.mock.results[index].value as ReturnType<typeof setTimeout>);
+		timers.mock.calls[index][0]();
+
+		for (let step = 0; step < 8; step++)
+			await Promise.resolve();
+	};
+
+	try {
+		await loadArtwork({ application_id: "123", name: "Game", type: 0, created_at: 1 }, () => {});
+		expect(request).toHaveBeenCalledTimes(1);
+		await retry(5000);
+		expect(request).toHaveBeenCalledTimes(2);
+		await retry(10000);
+		expect(request).toHaveBeenCalledTimes(3);
+		expect(request.mock.calls.map((call) =>
+			call[0])).toEqual([
+			"https://discord.com/api/v10/applications/123/rpc",
+			"https://discord.com/api/v10/applications/123/rpc",
+			"https://discord.com/api/v10/applications/123/rpc"
+		]);
+		expect(applicationIcon("123")).toBe("https://cdn.discordapp.com/app-icons/123/0123456789abcdef0123456789abcdef.png");
+	} finally {
+		request.mockRestore();
+		timers.mockRestore();
+	}
+});
+
+test("a changed activity image cancels the old retry and ignores its late response", async () => {
+	const timers = spyOn(globalThis, "setTimeout");
+	const requests: string[] = [];
+	const oldImage = Promise.withResolvers<Response>();
+
+	setArtworkProxy(async (path) => {
+		const resource = new URL(path, "https://test.local").searchParams.get("resource")!;
+
+		requests.push(resource);
+
+		if (resource.endsWith("/rpc"))
+			return Response.json({ icon: "0123456789abcdef0123456789abcdef" });
+
+		if (resource === "cdn/app-assets/123/1.png")
+			return oldImage.promise;
+
+		return new Response(new Blob(["image"], { type: "image/png" }));
+	});
+
+	const first = {
+		application_id: "123",
+		name: "Game",
+		type: 0,
+		created_at: 1,
+		assets: { large_image: "1" }
+	};
+
+	const second = {
+		...first,
+		assets: { large_image: "2" }
+	};
+
+	try {
+		await loadArtwork(first, () => {});
+		syncImages([[first]], () => {});
+		syncImages([[second]], () => {});
+
+		oldImage.resolve(new Response(new Blob(["old"], { type: "image/png" })));
+
+		for (let step = 0; step < 8; step++)
+			await Promise.resolve();
+
+		expect(requests).toContain("cdn/app-assets/123/2.png");
+		expect(assetUrl("123", "1")).toBeUndefined();
+		expect(assetUrl("123", "2")).toStartWith("blob:");
+		expect(timers.mock.calls.some(([, delay]) =>
+			delay === 5000)).toBe(false);
+	} finally {
+		timers.mockRestore();
+	}
+});
+
+test("a failed image retry stops when the activity asks for a different picture", async () => {
+	const timers = spyOn(globalThis, "setTimeout");
+	const requests: string[] = [];
+
+	setArtworkProxy(async (path) => {
+		const resource = new URL(path, "https://test.local").searchParams.get("resource")!;
+
+		requests.push(resource);
+
+		if (resource.endsWith("/rpc"))
+			return Response.json({ icon: "0123456789abcdef0123456789abcdef" });
+
+		if (resource === "cdn/app-assets/123/1.png")
+			throw new Error("offline");
+
+		return new Response(new Blob(["image"], { type: "image/png" }));
+	});
+
+	const first = {
+		application_id: "123",
+		name: "Game",
+		type: 0,
+		created_at: 1,
+		assets: { large_image: "1" }
+	};
+
+	try {
+		await loadArtwork(first, () => {});
+		syncImages([[first]], () => {});
+
+		for (let step = 0; step < 8; step++)
+			await Promise.resolve();
+
+		const retry = timers.mock.calls.findLast(([, delay]) =>
+			delay === 5000);
+
+		expect(retry).toBeDefined();
+
+		syncImages([[{
+			...first,
+			assets: { large_image: "2" }
+		}]], () => {});
+
+		const before = requests.filter((resource) =>
+			resource === "cdn/app-assets/123/1.png").length;
+
+		await retry![0]();
+
+		for (let step = 0; step < 8; step++)
+			await Promise.resolve();
+
+		expect(requests.filter((resource) =>
+			resource === "cdn/app-assets/123/1.png")).toHaveLength(before);
+		expect(assetUrl("123", "2")).toStartWith("blob:");
+	} finally {
+		timers.mockRestore();
+	}
+});
+
+test("a changed application ignores the previous app retry and loads the new artwork", async () => {
+	const timers = spyOn(globalThis, "setTimeout");
+
+	const request = spyOn(globalThis, "fetch")
+		.mockRejectedValueOnce(new Error("offline"))
+		.mockResolvedValueOnce(Response.json({
+			icon: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		}));
+
+	try {
+		await loadArtwork({ application_id: "123", name: "Old", type: 0, created_at: 1 }, () => {});
+		syncImages([[{ application_id: "123", name: "Old", type: 0, created_at: 1 }]], () => {});
+
+		const retry = timers.mock.calls.findLast(([, delay]) =>
+			delay === 5000);
+
+		expect(retry).toBeDefined();
+
+		syncImages([[{ application_id: "456", name: "New", type: 0, created_at: 2 }]], () => {});
+		await retry![0]();
+
+		for (let step = 0; step < 8; step++)
+			await Promise.resolve();
+
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(applicationIcon("123")).toBeUndefined();
+
+		await loadArtwork({ application_id: "456", name: "New", type: 0, created_at: 2 }, () => {});
+		expect(applicationIcon("456")).toBe("https://cdn.discordapp.com/app-icons/456/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+	} finally {
+		request.mockRestore();
+		timers.mockRestore();
+	}
+});

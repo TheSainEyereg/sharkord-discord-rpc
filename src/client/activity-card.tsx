@@ -1,5 +1,5 @@
 import { Button, Card, CardTitle, Tooltip } from "@sharkord/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SessionButtons } from "./session-buttons";
 import { applicationIcon, assetUrl } from "./artwork";
 import { heading, hintLines, partyHint, partyLabel, timeLabel, type PublicActivity } from "./display";
@@ -91,8 +91,40 @@ export function ActivityIcon({ activity, profile = false }: { activity: PublicAc
 	const large = assetUrl(app, assets?.large_image);
 	const small = assetUrl(app, assets?.small_image);
 	const icon = applicationIcon(app);
+
+	return (
+		<ActivityPicture
+			key={`${large ?? ""}|${icon ?? ""}|${small ?? ""}`}
+			activity={activity}
+			profile={profile}
+			large={large}
+			icon={icon}
+			small={small}
+		/>
+	);
+}
+
+function ActivityPicture({ activity, profile, large, icon, small }: {
+	activity: PublicActivity;
+	profile: boolean;
+	large?: string;
+	icon?: string;
+	small?: string;
+}) {
+	const { assets } = activity;
 	const [failed, setFailed] = useState<string[]>([]);
+	const retryDelayRef = useRef(new Map<string, number>());
+	const retryTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 	const candidates = profile ? [large, icon, small] : [icon, large, small];
+
+	useEffect(() => {
+		const timers = retryTimersRef.current;
+
+		return () => {
+			for (const timer of timers.values())
+				clearTimeout(timer);
+		};
+	}, []);
 
 	const primary = candidates.find((src) =>
 		src && !failed.includes(src));
@@ -123,9 +155,28 @@ export function ActivityIcon({ activity, profile = false }: { activity: PublicAc
 				src={src}
 				alt={profile ? title || activity.name : ""}
 				referrerPolicy="no-referrer"
-				onError={() =>
+				onError={() => {
 					setFailed((previous) =>
-						[...previous, src])}
+						previous.includes(src) ? previous : [...previous, src]);
+
+					const previousTimer = retryTimersRef.current.get(src);
+
+					if (previousTimer)
+						clearTimeout(previousTimer);
+
+					const delay = retryDelayRef.current.get(src) ?? 5000;
+
+					retryDelayRef.current.set(src, Math.min(delay * 2, 60000));
+
+					const timer = setTimeout(() => {
+						retryTimersRef.current.delete(src);
+						setFailed((previous) =>
+							previous.filter((item) =>
+								item !== src));
+					}, delay);
+
+					retryTimersRef.current.set(src, timer);
+				}}
 			/>
 		);
 

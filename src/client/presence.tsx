@@ -238,10 +238,10 @@ function configureArtwork(enabled: boolean) {
 }
 
 function reloadArtwork() {
+	renderPresence();
+
 	for (const id of snapshot.keys())
 		loadUserArtwork(id);
-
-	renderPresence();
 }
 
 function receive(push: TPublicPush) {
@@ -262,8 +262,8 @@ function receive(push: TPublicPush) {
 	if (cdnEnabled === undefined)
 		return;
 
-	loadUserArtwork(push.userId);
 	renderPresence();
+	loadUserArtwork(push.userId);
 }
 
 const { refresh, stop } = createPresenceRefresh(async (signal) => {

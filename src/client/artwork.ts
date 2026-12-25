@@ -8,7 +8,14 @@ type Artwork = {
 const cache = new Map<string, Artwork>();
 const pending = new Map<string, AbortController>();
 const expires = new Map<string, number>();
+const retries = new Map<string, ReturnType<typeof setTimeout>>();
+const retryDelay = new Map<string, number>();
+let tracked = false;
+let activeApps = new Set<string>();
+let activeImages = new Set<string>();
 const validId = /^\d{1,32}$/;
+const FIRST_RETRY_MS = 5000;
+const MAX_RETRY_MS = 60000;
 
 function originalUrl(app?: string, image?: string) {
 	if (!image)
@@ -63,8 +70,67 @@ export function applicationIcon(app?: string) {
 	return app ? displayUrl(cache.get(app)?.icon) : undefined;
 }
 
+function appId(resource: string) {
+	return /^api\/(?:applications|oauth2\/applications)\/(\d+)\//.exec(resource)?.[1];
+}
+
+function wanted(resource: string) {
+	if (!tracked)
+		return true;
+
+	const app = appId(resource);
+
+	if (app)
+		return activeApps.has(app);
+
+	return activeImages.has(resource);
+}
+
+function cancelRetry(resource: string) {
+	const timer = retries.get(resource);
+
+	if (timer === undefined)
+		return;
+
+	clearTimeout(timer);
+	retries.delete(resource);
+}
+
+function dropResource(resource: string) {
+	pending.get(resource)?.abort();
+	pending.delete(resource);
+	cancelRetry(resource);
+	retryDelay.delete(resource);
+	expires.delete(resource);
+
+	const url = blobs.get(resource);
+
+	if (!url)
+		return;
+
+	URL.revokeObjectURL(url);
+	blobs.delete(resource);
+}
+
+function scheduleRetry(resource: string, apply: (data: unknown) => void, redraw: () => void) {
+	if (retries.has(resource) || !wanted(resource))
+		return;
+
+	const delay = retryDelay.get(resource) ?? FIRST_RETRY_MS;
+
+	retryDelay.set(resource, Math.min(delay * 2, MAX_RETRY_MS));
+	expires.set(resource, Date.now() + delay);
+	retries.set(resource, setTimeout(() => {
+		retries.delete(resource);
+		expires.delete(resource);
+
+		if (wanted(resource))
+			void lookup(resource, apply, redraw);
+	}, delay));
+}
+
 async function lookup(resource: string, apply: (data: unknown) => void, redraw: () => void) {
-	if (pending.has(resource) || (expires.get(resource) ?? 0) > Date.now())
+	if (!wanted(resource) || pending.has(resource) || retries.has(resource) || (expires.get(resource) ?? 0) > Date.now())
 		return;
 
 	const controller = new AbortController();
@@ -87,14 +153,15 @@ async function lookup(resource: string, apply: (data: unknown) => void, redraw: 
 
 		const data: unknown = resource.startsWith("api/") ? await response.json() : await response.blob();
 
-		if (!signal.aborted) {
+		if (!signal.aborted && wanted(resource)) {
 			apply(data);
+			retryDelay.delete(resource);
 			expires.set(resource, Date.now() + 3600000);
 			redraw();
 		}
 	} catch {
-		if (!signal.aborted)
-			expires.set(resource, Date.now() + 60000);
+		if (!controller.signal.aborted)
+			scheduleRetry(resource, apply, redraw);
 	} finally {
 		if (!signal.aborted)
 			pending.delete(resource);
@@ -103,13 +170,17 @@ async function lookup(resource: string, apply: (data: unknown) => void, redraw: 
 
 // Authenticated plugin routes need Sharkord's request header, which <img> cannot set.
 export function syncImages(users: Iterable<PublicActivity[]>, redraw: () => void) {
-	if (!proxyFetch)
-		return;
-
-	const active = new Set<string>();
+	const apps = new Set<string>();
+	const images = new Set<string>();
 
 	for (const activities of users)
 		for (const { application_id: app, assets } of activities) {
+			if (app && validId.test(app))
+				apps.add(app);
+
+			if (!proxyFetch)
+				continue;
+
 			const urls = [
 				app && cache.get(app)?.icon,
 				originalUrl(app, assets?.large_image),
@@ -120,27 +191,25 @@ export function syncImages(users: Iterable<PublicActivity[]>, redraw: () => void
 				const resource = imageResource(url);
 
 				if (resource)
-					active.add(resource);
+					images.add(resource);
 			}
 		}
 
-	for (const [resource, url] of blobs)
-		if (!active.has(resource)) {
-			URL.revokeObjectURL(url);
-			blobs.delete(resource);
-			expires.delete(resource);
-		}
+	tracked = true;
+	activeApps = apps;
+	activeImages = images;
 
-	for (const [resource, controller] of pending)
-		if (!resource.startsWith("api/") && !active.has(resource)) {
-			controller.abort();
-			pending.delete(resource);
-		}
+	for (const resource of new Set([...pending.keys(), ...retries.keys(), ...blobs.keys()]))
+		if (!wanted(resource))
+			dropResource(resource);
 
-	for (const resource of active)
+	if (!proxyFetch)
+		return;
+
+	for (const resource of images)
 		if (!blobs.has(resource))
 			void lookup(resource, (data) => {
-				if (data instanceof Blob)
+				if (data instanceof Blob && wanted(resource))
 					blobs.set(resource, URL.createObjectURL(data));
 			}, redraw);
 }
@@ -186,12 +255,20 @@ export function clearArtwork() {
 	for (const controller of pending.values())
 		controller.abort();
 
+	for (const timer of retries.values())
+		clearTimeout(timer);
+
 	for (const url of blobs.values())
 		URL.revokeObjectURL(url);
 
 	proxyFetch = undefined;
 	blobs.clear();
 	pending.clear();
+	retries.clear();
+	retryDelay.clear();
 	cache.clear();
 	expires.clear();
+	tracked = false;
+	activeApps = new Set();
+	activeImages = new Set();
 }
