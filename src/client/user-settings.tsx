@@ -2,12 +2,11 @@ import { Button, Group, Input } from "@sharkord/ui";
 import { createCallAction, useUserData } from "@sharkord/plugin-sdk/client";
 import { useState } from "react";
 import type { TSharkord } from "../contract";
-import { useReleaseLinks } from "./releases";
+import { githubUrl } from "../releases";
 
 const callAction = createCallAction<TSharkord>();
 
 const UserSettings = () => {
-	const links = useReleaseLinks();
 	const { data, loading, save } = useUserData<TSharkord>();
 	const [token, setToken] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -42,13 +41,11 @@ const UserSettings = () => {
 
 	return (
 		<>
-			{links && (
-				<Button asChild variant="outline" className="w-full">
-					<a href={links.githubUrl} target="_blank" rel="noreferrer">
-						GitHub
-					</a>
-				</Button>
-			)}
+			<Button asChild variant="outline" className="w-full">
+				<a href={githubUrl} target="_blank" rel="noreferrer">
+					GitHub
+				</a>
+			</Button>
 			<Group
 				label="RPC Helper"
 				description="Run the helper on the same computer as the game. Stop the official Discord client if it already owns the local RPC socket."

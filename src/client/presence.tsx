@@ -8,7 +8,7 @@ import { shortLabel, snapshot, updatePresence, type PublicActivity } from "./dis
 import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
 import { createPresenceRefresh } from "./refresh";
-import { useReleaseLinks } from "./releases";
+import { useHelperDownloadUrl } from "./releases";
 import styles from "./presence.css" with { type: "text" };
 
 type Slot = { userId: number; kind: "short" | "voice" | "control" | "badge" | "profile" | "hint" | "actions" | "inbox" };
@@ -62,17 +62,15 @@ export const ControlIcon = ({ userId }: { userId: number }) =>
 	<Target userId={userId} kind="control" />;
 
 function DownloadHelper() {
-	const links = useReleaseLinks();
+	const downloadUrl = useHelperDownloadUrl();
 
 	return (
 		<>
 			<p className="text-sm text-muted-foreground">RPC Helper is not connected</p>
 			<p className="text-sm text-muted-foreground">It may not be installed or running.</p>
-			{links && (
-				<Button asChild size="sm">
-					<a href={links.downloadUrl} target="_blank" rel="noopener noreferrer">Download</a>
-				</Button>
-			)}
+			<Button asChild size="sm">
+				<a href={downloadUrl} target="_blank" rel="noopener noreferrer">Download</a>
+			</Button>
 		</>
 	);
 }

@@ -1,13 +1,10 @@
-const repository = "TheSainEyereg/sharkord-discord-rpc";
-
-export const githubUrl = `https://github.com/${repository}`;
-export const helperReleases = `${githubUrl}/releases?q=helper`;
+import { githubUrl, repository } from "../releases";
 
 type Release = { tag_name: string; draft: boolean; prerelease: boolean };
 
 const cacheDuration = 10 * 60_000;
-let cached: { downloadUrl: string; expiresAt: number } | undefined;
-let pending: Promise<string> | undefined;
+let cached: { downloadUrl: string | null; expiresAt: number } | undefined;
+let pending: Promise<string | null> | undefined;
 
 async function fetchReleaseLink() {
 	try {
@@ -25,15 +22,15 @@ async function fetchReleaseLink() {
 				return `${githubUrl}/releases/tag/${latest.tag_name}`;
 		}
 	} catch {
-		// Use the releases page if the GitHub API is unavailable.
+		// The client already has the fallback releases page.
 	}
 
-	return helperReleases;
+	return null;
 }
 
 export async function releaseLinks() {
 	if (cached && Date.now() < cached.expiresAt)
-		return { githubUrl, downloadUrl: cached.downloadUrl };
+		return { downloadUrl: cached.downloadUrl };
 
 	pending ??= fetchReleaseLink().then((downloadUrl) => {
 		cached = { downloadUrl, expiresAt: Date.now() + cacheDuration };
@@ -43,5 +40,5 @@ export async function releaseLinks() {
 		pending = undefined;
 	});
 
-	return { githubUrl, downloadUrl: await pending };
+	return { downloadUrl: await pending };
 }

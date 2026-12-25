@@ -1,10 +1,9 @@
 import { actions } from "@sharkord/plugin-sdk/client";
 import { useEffect, useState } from "react";
+import { helperReleases } from "../releases";
 
-type ReleaseLinks = { githubUrl: string; downloadUrl: string };
-
-export function useReleaseLinks() {
-	const [links, setLinks] = useState<ReleaseLinks>();
+export function useHelperDownloadUrl() {
+	const [downloadUrl, setDownloadUrl] = useState(helperReleases);
 
 	useEffect(() => {
 		const controller = new AbortController();
@@ -14,13 +13,13 @@ export function useReleaseLinks() {
 				const response = await actions.fetchPluginRoute("sharkord-rpc", "/releases", { signal: controller.signal });
 
 				if (response.ok && !controller.signal.aborted) {
-					const result: ReleaseLinks = await response.json();
+					const result: { downloadUrl: string | null } = await response.json();
 
-					if (!controller.signal.aborted)
-						setLinks(result);
+					if (!controller.signal.aborted && result.downloadUrl)
+						setDownloadUrl(result.downloadUrl);
 				}
 			} catch {
-				// Links are unavailable while the plugin server cannot be reached.
+				// The fallback releases page is already on the button.
 			}
 		}
 
@@ -30,5 +29,5 @@ export function useReleaseLinks() {
 			controller.abort();
 	}, []);
 
-	return links;
+	return downloadUrl;
 }
