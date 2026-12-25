@@ -192,19 +192,16 @@ test("linkHelper stores a token the helper can present", async () => {
 	expect(presence.size).toBe(0);
 });
 
-test("linking and unlinking the helper preserve the UI patch preference", async () => {
+test("unlinking removes the saved helper token", async () => {
 	const mock = mockCtx();
 
-	mock.store.set(7, { enableUiPatches: true });
 	await onLoad(mock.ctx as TPluginCtx);
 
 	try {
 		await mock.actions.get("linkHelper")!({ userId: 7 });
-		expect(mock.store.get(7)?.enableUiPatches).toBe(true);
 		expect(mock.store.get(7)?.helperToken).toBeDefined();
 
 		await mock.actions.get("unlinkHelper")!({ userId: 7 });
-		expect(mock.store.get(7)?.enableUiPatches).toBe(true);
 		expect(mock.store.get(7)?.helperToken).toBeUndefined();
 	} finally {
 		onUnload();

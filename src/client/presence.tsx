@@ -1,4 +1,4 @@
-import { actions, useClientEvent, usePush, useStoreSelector, useToast, useUserData } from "@sharkord/plugin-sdk/client";
+import { actions, useClientEvent, usePush, useStoreSelector, useToast } from "@sharkord/plugin-sdk/client";
 import { Button, Popover, PopoverContent, PopoverTrigger, TooltipContent, TooltipRoot, TooltipTrigger } from "@sharkord/ui";
 import { useCallback, useEffect, useReducer } from "react";
 import { createPortal } from "react-dom";
@@ -8,8 +8,6 @@ import { shortLabel, snapshot, updatePresence, type PublicActivity } from "./dis
 import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
 import { createPresenceRefresh } from "./refresh";
-import { usePanelPatch } from "./ui-patches";
-import patchStyles from "./ui-patches.css" with { type: "text" };
 import styles from "./presence.css" with { type: "text" };
 
 type Slot = { userId: number; kind: "short" | "voice" | "control" | "badge" | "profile" | "hint" | "actions" | "inbox" };
@@ -61,18 +59,6 @@ export const VoiceIcon = ({ userId }: { userId: number }) =>
 
 export const ControlIcon = ({ userId }: { userId: number }) =>
 	<Target userId={userId} kind="control" />;
-
-function PatchedControl({ anchor, activity }: { anchor: HTMLElement; activity: PublicActivity }) {
-	const { status, logo } = usePanelPatch(anchor);
-	const label = shortLabel(activity);
-
-	return (
-		<>
-			{createPortal(label, status)}
-			{createPortal(<span className="rpc-icon"><ActivityIcon activity={activity} /></span>, logo)}
-		</>
-	);
-}
 
 function ActivityMenu({ activities }: { activities: PublicActivity[] }) {
 	const [first] = activities;
@@ -130,6 +116,9 @@ function content({ userId, kind }: Slot, ownUserId?: number) {
 
 	if (!activities.length && kind !== "profile")
 		return null;
+
+	if (kind === "control")
+		return <ActivityMenu activities={activities} />;
 
 	if (kind === "actions") {
 		if (own || multiple || !activities[0].sessionActions?.length)
@@ -289,12 +278,9 @@ const { refresh, stop } = createPresenceRefresh(async (signal) => {
 
 export function Background() {
 	const toast = useToast();
-	const { data, loading } = useUserData<TSharkord>();
 
 	const ownUserId = useStoreSelector((state) =>
 		state.ownUserId);
-
-	const patchesEnabled = ownUserId !== undefined && !loading && data.enableUiPatches === true;
 
 	const [, renderSlots] = useReducer((revision: number) =>
 		revision + 1, 0);
@@ -344,21 +330,6 @@ export function Background() {
 	const portals = [];
 
 	for (const [node, slot] of targets) {
-		if (slot.kind === "control") {
-			const activities = snapshot.get(slot.userId);
-
-			if (!activities?.length || loading)
-				continue;
-
-			const control = patchesEnabled
-				? <PatchedControl anchor={node} activity={activities[0]} />
-				: <ActivityMenu activities={activities} />;
-
-			portals.push(createPortal(control, node, slot.key));
-
-			continue;
-		}
-
 		const children = content(slot, ownUserId);
 
 		if (children)
@@ -368,7 +339,6 @@ export function Background() {
 	return (
 		<>
 			<style>{styles}</style>
-			{patchesEnabled && <style>{patchStyles}</style>}
 			{portals}
 		</>
 	);

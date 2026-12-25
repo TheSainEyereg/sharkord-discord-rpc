@@ -80,7 +80,6 @@ type TPresenceUpdate = {
 
 type TUserData = {
 	helperToken?: string;
-	enableUiPatches?: boolean;
 };
 
 type TDiscordApiSettings = {
