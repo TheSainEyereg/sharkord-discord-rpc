@@ -54,11 +54,6 @@ fn one_instance_restarts_only_for_changed_servers() {
     let config = profile.0.join("sharkord-rpc-helper");
     fs::create_dir_all(&config).unwrap();
     fs::write(
-        config.join("config.json"),
-        r#"{"servers":[{"server":"http://127.0.0.1:1","token":"first"}]}"#,
-    )
-    .unwrap();
-    fs::write(
         config.join("detectable.json"),
         r#"{"fetched_at":3999999999,"apps":[],"exclusions":{"executables":[],"patterns":[]}}"#,
     )
@@ -66,16 +61,20 @@ fn one_instance_restarts_only_for_changed_servers() {
     assert_eq!(profile.run(&["--status"]).trim(), "Stopped");
     let first = profile.run(&["--start"]);
     assert!(first.contains("discord-ipc-0"));
-    assert!(!first.contains("first"));
+    assert!(first.contains("Servers: 0"));
     assert!(profile.run(&[]).contains("already running"));
     assert!(profile.run(&["--start"]).contains("already running"));
     assert_eq!(first, profile.run(&["--status"]));
     assert!(!profile.0.join("discord-ipc-1").exists());
 
+    let linked = profile.run(&["--server", "http://127.0.0.1:1", "--token", "first"]);
+    assert!(linked.contains("Servers: 1"));
+    assert!(!linked.contains("first"));
+
     let link = ["--server", "http://127.0.0.1:2", "--token", "second"];
     let second = profile.run(&link);
     assert!(second.contains("Servers: 2"));
-    assert_ne!(first.lines().next(), second.lines().next());
+    assert_ne!(linked.lines().next(), second.lines().next());
     profile.run(&link);
     assert_eq!(second, profile.run(&["--status"]));
     profile.run(&["--remove", link[1]]);
@@ -85,7 +84,10 @@ fn one_instance_restarts_only_for_changed_servers() {
     assert!(!profile.0.join("discord-ipc-0").exists());
     profile.run(&["--restart"]);
     profile.run(&["--remove", "http://127.0.0.1:1"]);
-    assert_eq!(profile.run(&["--status"]).trim(), "Stopped");
+    let relay = profile.run(&["--status"]);
+    assert!(relay.contains("Servers: 0"));
+    assert!(relay.contains("discord-ipc-0"));
+    assert!(profile.run(&["--restart"]).contains("Servers: 0"));
 }
 
 #[test]

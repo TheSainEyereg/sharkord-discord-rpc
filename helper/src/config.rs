@@ -58,6 +58,7 @@ Usage:
   sharkord-rpc-helper --download-bridge [--force]
 
 With no arguments, run in the foreground using all saved servers.
+With no saved servers, run as a Discord RPC relay.
 Start the helper before launching a game.
 
 Server options:
@@ -66,8 +67,7 @@ Server options:
 
 Server actions:
       --list                  List saved server URLs.
-      --remove <URL>          Unlink a server. Removing the last one stops
-                              the helper.
+      --remove <URL>          Unlink a server.
 
 Process actions:
       --start                 Start in the background using saved servers.

@@ -140,8 +140,6 @@ jobs:
             https://raw.githubusercontent.com/enderice2/rpc-bridge/HEAD/LICENSE
           zip -j ../rpc-bridge.zip "$config_dir/bridge.exe" "$config_dir/LICENSE"
 
-          printf '%s\n' '{"servers":[{"server":"https://127.0.0.1","token":"release"}],"bridge":false}' \
-            > "$config_dir/config.json"
           trap '"$helper" --stop || true' EXIT
           "$helper" --start
           for _ in $(seq 1 60); do

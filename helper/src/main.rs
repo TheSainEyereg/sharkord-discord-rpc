@@ -67,11 +67,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::StartBackground | Command::Restart => {
             let control = Control::new()?;
             let _guard = control.command_lock()?;
-            if config::load()?.servers.is_empty() {
-                return Err(
-                    "no servers linked. Use --server <URL> --token <TOKEN> to link one.".into(),
-                );
-            }
             if matches!(command, Command::Restart) {
                 control.stop().await?;
             }
@@ -83,7 +78,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut stored = config::load()?;
             config::remove(&mut stored.servers, &server)?;
             config::save(&stored)?;
-            if control.stop().await? && !stored.servers.is_empty() {
+            if control.stop().await? {
                 control.start().await?;
             }
             Ok(())
@@ -95,7 +90,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             if stored.bridge != enabled {
                 stored.bridge = enabled;
                 config::save(&stored)?;
-                if control.stop().await? && !stored.servers.is_empty() {
+                if control.stop().await? {
                     control.start().await?;
                 }
             }
@@ -139,11 +134,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             };
             let stored = config::load()?;
-            if stored.servers.is_empty() {
-                return Err(
-                    "no servers linked. Use --server <URL> --token <TOKEN> to link one.".into(),
-                );
-            }
             log::verbose(format!("sharkord-rpc-helper {}", env!("CARGO_PKG_VERSION")));
             for link in &stored.servers {
                 log::verbose(&link.server);
