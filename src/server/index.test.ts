@@ -20,6 +20,7 @@ const mockCtx = () => {
 	const pushes: unknown[] = [];
 	const privatePushes: { userId: number; data: unknown }[] = [];
 	let enabled = false;
+	let expire: () => void | Promise<void>;
 
 	const ctx = {
 		ui: {
@@ -97,7 +98,9 @@ const mockCtx = () => {
 			}
 		},
 		tasks: {
-			register() {
+			register(task: { executes: () => void | Promise<void> }) {
+				expire = task.executes;
+
 				return () => {};
 			}
 		},
@@ -121,6 +124,8 @@ const mockCtx = () => {
 		storage,
 		pushes,
 		privatePushes,
+		expire: () =>
+			expire(),
 		enabled: () =>
 			enabled
 	};
@@ -291,6 +296,48 @@ test("activity heartbeats restore a restarted plugin and only publish changes", 
 	}
 });
 
+test("idle helper status follows heartbeats, expiry and unlinking privately", async () => {
+	const mock = mockCtx();
+
+	mock.store.set(7, { helperToken: "test-token" });
+	await onLoad(mock.ctx as TPluginCtx);
+
+	const connected = async (userId: number) => {
+		const reply = mockRes();
+
+		await mock.routes.get("GET /presence")!(mockReq(undefined, ""), reply.res, { userId });
+
+		return (reply.json() as { helperConnected: boolean }).helperConnected;
+	};
+
+	const online = { userId: 7, data: { helperConnected: true } };
+	const offline = { userId: 7, data: { helperConnected: false } };
+
+	try {
+		expect(await connected(7)).toBe(false);
+
+		for (let i = 0; i < 2; i++)
+			await mock.routes.get("POST /activity")!(mockReq("test-token", "{\"activities\":[]}"), mockRes().res, {});
+
+		expect(await connected(7)).toBe(true);
+		expect(await connected(8)).toBe(false);
+		expect(mock.privatePushes).toEqual([online]);
+		presence.get(7)!.seenAt = 0;
+		expect(await connected(7)).toBe(false);
+		await mock.expire();
+		expect(mock.privatePushes).toEqual([online, offline]);
+
+		await mock.routes.get("POST /ping")!(mockReq("test-token", ""), mockRes().res, {});
+		expect(await connected(7)).toBe(true);
+		await mock.actions.get("unlinkHelper")!({ userId: 7 });
+		expect(await connected(7)).toBe(false);
+		expect(mock.privatePushes).toEqual([online, offline, online, offline]);
+		expect(mock.pushes).toHaveLength(0);
+	} finally {
+		onUnload();
+	}
+});
+
 test("GET /presence hides join secrets from other members", async () => {
 	const mock = mockCtx();
 
@@ -317,6 +364,7 @@ test("GET /presence hides join secrets from other members", async () => {
 	await mock.routes.get("GET /presence")?.(mockReq(undefined, ""), other.res, { userId: 8 });
 
 	expect(own.json()).toEqual({
+		helperConnected: true,
 		users: [{
 			userId: 7,
 			activities: [presence.get(7)?.activities[0]]
@@ -547,7 +595,7 @@ test("authenticated artwork works independently of helper API access and can reu
 		const snapshot = mockRes();
 
 		await mock.routes.get("GET /presence")!(mockReq(undefined, ""), snapshot.res, { userId: 7 });
-		expect(snapshot.json()).toEqual({ users: [], cdnEnabled: true });
+		expect(snapshot.json()).toEqual({ users: [], helperConnected: false, cdnEnabled: true });
 		await save(true, true);
 		expect(mock.pushes.at(-1)).toEqual({ cdnEnabled: true });
 		await save(true, false);

@@ -7,6 +7,10 @@
 	margin-inline-end: 0.125rem;
 }
 
+.rpc-control:hover .rpc-icon {
+	color: var(--foreground);
+}
+
 .rpc-short {
 	max-width: min(45%, 14ch);
 	font-size: 0.6875rem;

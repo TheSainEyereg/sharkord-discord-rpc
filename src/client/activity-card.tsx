@@ -78,7 +78,7 @@ const paths: Record<number, string> = {
 	5: "M7 3h10v6a5 5 0 0 1-10 0ZM7 5H3v2a5 5 0 0 0 5 5m9-7h4v2a5 5 0 0 1-5 5m-4 2v6m-4 1h8"
 };
 
-function TypeIcon({ type }: { type: number }) {
+export function TypeIcon({ type }: { type: number }) {
 	return (
 		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
 			<path d={paths[type] ?? paths[0]} />

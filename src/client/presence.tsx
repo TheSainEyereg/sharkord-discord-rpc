@@ -3,11 +3,12 @@ import { Button, Popover, PopoverContent, PopoverTrigger, TooltipContent, Toolti
 import { useCallback, useEffect, useReducer } from "react";
 import { createPortal } from "react-dom";
 import type { TPresencePush, TPublicPush, TSessionNotice, TSharkord } from "../contract";
-import { ActivityCard, ActivityHint, ActivityIcon } from "./activity-card";
+import { ActivityCard, ActivityHint, ActivityIcon, TypeIcon } from "./activity-card";
 import { shortLabel, snapshot, updatePresence, type PublicActivity } from "./display";
 import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
 import { createPresenceRefresh } from "./refresh";
+import { useReleaseLinks } from "./releases";
 import styles from "./presence.css" with { type: "text" };
 
 type Slot = { userId: number; kind: "short" | "voice" | "control" | "badge" | "profile" | "hint" | "actions" | "inbox" };
@@ -60,7 +61,23 @@ export const VoiceIcon = ({ userId }: { userId: number }) =>
 export const ControlIcon = ({ userId }: { userId: number }) =>
 	<Target userId={userId} kind="control" />;
 
-function ActivityMenu({ activities }: { activities: PublicActivity[] }) {
+function DownloadHelper() {
+	const links = useReleaseLinks();
+
+	return (
+		<>
+			<p className="text-sm text-muted-foreground">RPC Helper is not connected</p>
+			<p className="text-sm text-muted-foreground">It may not be installed or running.</p>
+			{links && (
+				<Button asChild size="sm">
+					<a href={links.downloadUrl} target="_blank" rel="noopener noreferrer">Download</a>
+				</Button>
+			)}
+		</>
+	);
+}
+
+function ActivityMenu({ activities, connected }: { activities: PublicActivity[]; connected?: boolean }) {
 	const [first] = activities;
 	const label = "Activities";
 
@@ -75,11 +92,20 @@ function ActivityMenu({ activities }: { activities: PublicActivity[] }) {
 					title={label}
 					aria-label={label}
 				>
-					<span className="rpc-icon"><ActivityIcon activity={first} /></span>
+					<span className="rpc-icon">
+						{first ? <ActivityIcon activity={first} /> : <TypeIcon type={0} />}
+					</span>
 				</Button>
 			</PopoverTrigger>
 			<PopoverContent side="top">
 				<strong>{label}</strong>
+				{!first && (
+					<div className="flex flex-col items-center gap-3 py-4 text-center">
+						{connected === false
+							? <DownloadHelper />
+							: <p className="text-sm text-muted-foreground">No activities</p>}
+					</div>
+				)}
 				{activities.map((activity, index) =>
 					<ActivityCard key={activityKey(activity, index)} activity={activity} own />)}
 			</PopoverContent>
@@ -105,6 +131,7 @@ function activityKey(activity: PublicActivity, position: number) {
 }
 
 let sessions: TSessionNotice[] = [];
+let helperConnected: boolean | undefined;
 
 function content({ userId, kind }: Slot, ownUserId?: number) {
 	if (kind === "inbox")
@@ -114,11 +141,11 @@ function content({ userId, kind }: Slot, ownUserId?: number) {
 	const own = userId === ownUserId || ownUserId === undefined;
 	const multiple = activities.length > 1;
 
+	if (kind === "control")
+		return <ActivityMenu activities={activities} connected={helperConnected} />;
+
 	if (!activities.length && kind !== "profile")
 		return null;
-
-	if (kind === "control")
-		return <ActivityMenu activities={activities} />;
 
 	if (kind === "actions") {
 		if (own || multiple || !activities[0].sessionActions?.length)
@@ -179,7 +206,7 @@ function content({ userId, kind }: Slot, ownUserId?: number) {
 	);
 }
 
-type PresenceResponse = { users: TPresencePush[]; cdnEnabled?: boolean; sessions?: TSessionNotice[] };
+type PresenceResponse = { helperConnected: boolean; users: TPresencePush[]; cdnEnabled?: boolean; sessions?: TSessionNotice[] };
 
 let cdnEnabled: boolean | undefined;
 
@@ -187,6 +214,7 @@ let request: {
 	changedUsers: Set<number>;
 	proxyChanged: boolean;
 	sessionsChanged: boolean;
+	helperChanged: boolean;
 } | undefined;
 
 function fetchRoute(path: string, init: RequestInit) {
@@ -241,7 +269,7 @@ function receive(push: TPublicPush) {
 const { refresh, stop } = createPresenceRefresh(async (signal) => {
 	const changedUsers = new Set<number>();
 
-	request = { changedUsers, proxyChanged: false, sessionsChanged: false };
+	request = { changedUsers, proxyChanged: false, sessionsChanged: false, helperChanged: false };
 
 	try {
 		const response = await fetchRoute("/presence", { signal });
@@ -249,10 +277,13 @@ const { refresh, stop } = createPresenceRefresh(async (signal) => {
 		if (!response.ok)
 			throw new Error(`Presence request failed (${response.status})`);
 
-		const { users, cdnEnabled: enabled = false, sessions: inbox }: PresenceResponse = await response.json();
+		const { users, cdnEnabled: enabled = false, sessions: inbox, helperConnected: connected }: PresenceResponse = await response.json();
 
 		if (signal.aborted)
 			return;
+
+		if (!request.helperChanged)
+			helperConnected = connected;
 
 		if (!request.sessionsChanged)
 			sessions = inbox ?? [];
@@ -286,6 +317,16 @@ export function Background() {
 		revision + 1, 0);
 
 	usePush<TSharkord>((push) => {
+		if ("helperConnected" in push) {
+			if (request)
+				request.helperChanged = true;
+
+			helperConnected = push.helperConnected;
+			redraw?.();
+
+			return;
+		}
+
 		if ("message" in push) {
 			toast.info(push.message);
 
@@ -323,6 +364,7 @@ export function Background() {
 			snapshot.clear();
 			cdnEnabled = undefined;
 			sessions = [];
+			helperConnected = undefined;
 			clearArtwork();
 		};
 	}, [renderSlots]);

@@ -30,7 +30,7 @@ type TSessionNotice = {
 	expires: number;
 };
 
-type TPrivatePush = { sessions: TSessionNotice[] } | { message: string };
+type TPrivatePush = { helperConnected: boolean } | { sessions: TSessionNotice[] } | { message: string };
 
 type TSessionResult = { status: "queued" | "sent" | "unavailable" | "offline" | "busy" | "declined" };
 

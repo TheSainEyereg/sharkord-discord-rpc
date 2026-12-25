@@ -15,6 +15,7 @@ import {
 	settingsError
 } from "./discord-api";
 import { serveArtwork, stopArtwork } from "./artwork";
+import { releaseLinks } from "./releases";
 import { bearerToken, readBody, sendJson } from "./http";
 import { answerActivity, cancelSessions, enterActivity, expireSessions, notices, pollEvents } from "./sessions";
 
@@ -157,6 +158,30 @@ const logPresence = async (
 	ctx.logger.log(`activity from ${who}: ${activitySummary(activities)}`);
 };
 
+const recordHeartbeat = (ctx: TPluginCtx, userId: number, activities: TActivity[]) => {
+	const connected = liveActivities(userId) !== undefined;
+
+	presence.set(userId, { activities, seenAt: Date.now() });
+
+	if (!connected)
+		ctx.push.toUser(userId, { helperConnected: true });
+};
+
+const disconnectHelper = (ctx: TPluginCtx, userId: number) => {
+	cancelSessions(userId, ctx.push.toUser);
+
+	const live = presence.get(userId);
+
+	if (!live)
+		return;
+
+	presence.delete(userId);
+	ctx.push.toUser(userId, { helperConnected: false });
+
+	if (live.activities.length)
+		publish(ctx, userId, []);
+};
+
 const handleActivity = async (
 	ctx: TPluginCtx,
 	req: IncomingMessage,
@@ -190,7 +215,7 @@ const handleActivity = async (
 
 	const previous = presence.get(userId);
 
-	presence.set(userId, { activities, seenAt: Date.now() });
+	recordHeartbeat(ctx, userId, activities);
 
 	if (!isDeepStrictEqual(previous?.activities ?? [], activities)) {
 		expireSessions(liveActivities, ctx.push.toUser);
@@ -254,6 +279,7 @@ const handleEvents = async (
 };
 
 const handlePing = (
+	ctx: TPluginCtx,
 	req: IncomingMessage,
 	res: ServerResponse
 ) => {
@@ -265,13 +291,7 @@ const handlePing = (
 		return;
 	}
 
-	const current = presence.get(userId);
-
-	if (current)
-		current.seenAt = Date.now();
-	else
-		presence.set(userId, { activities: [], seenAt: Date.now() });
-
+	recordHeartbeat(ctx, userId, presence.get(userId)?.activities ?? []);
 	sendJson(res, 200, { ok: true });
 };
 
@@ -288,7 +308,10 @@ const handlePresence = (
 		return;
 	}
 
-	const users = [...presence.entries()].map(([userId, live]) =>
+	const cutoff = Date.now() - HEARTBEAT_MS;
+
+	const users = [...presence.entries()].filter(([, live]) =>
+		live.seenAt >= cutoff).map(([userId, live]) =>
 		({
 			userId,
 			activities: publicActivities(userId, viewerId, live.activities)
@@ -298,6 +321,7 @@ const handlePresence = (
 
 	sendJson(res, 200, {
 		users,
+		helperConnected: liveActivities(viewerId) !== undefined,
 		cdnEnabled: discordApi.cdnEnabled || undefined,
 		sessions: sessions.length ? sessions : undefined
 	});
@@ -403,13 +427,10 @@ const expireStale = async (ctx: TPluginCtx) => {
 		if (live.seenAt >= cutoff)
 			continue;
 
-		cancelSessions(userId, ctx.push.toUser);
-		presence.delete(userId);
+		disconnectHelper(ctx, userId);
 
-		if (live.activities.length > 0) {
+		if (live.activities.length > 0)
 			await logPresence(ctx, userId, []);
-			publish(ctx, userId, []);
-		}
 	}
 };
 
@@ -447,10 +468,7 @@ async function onLoad(ctx: TPluginCtx) {
 
 			await ctx.userData.set(actionCtx.userId, { ...data, helperToken: token });
 			rememberToken(actionCtx.userId, token, data.helperToken);
-			cancelSessions(actionCtx.userId, ctx.push.toUser);
-
-			if (presence.delete(actionCtx.userId))
-				publish(ctx, actionCtx.userId, []);
+			disconnectHelper(ctx, actionCtx.userId);
 
 			return { token };
 		}
@@ -463,9 +481,7 @@ async function onLoad(ctx: TPluginCtx) {
 
 			await ctx.userData.set(actionCtx.userId, { ...data, helperToken: undefined });
 			rememberToken(actionCtx.userId, undefined, data.helperToken);
-			cancelSessions(actionCtx.userId, ctx.push.toUser);
-			presence.delete(actionCtx.userId);
-			publish(ctx, actionCtx.userId, []);
+			disconnectHelper(ctx, actionCtx.userId);
 
 			return { linked: false };
 		}
@@ -531,7 +547,9 @@ async function onLoad(ctx: TPluginCtx) {
 	ctx.http.post("/answer", (req, res) =>
 		handleEvents(ctx, req, res, true));
 	ctx.http.post("/ping", (req, res) =>
-		handlePing(req, res));
+		handlePing(ctx, req, res));
+	ctx.http.get("/releases", async (_req, res) =>
+		sendJson(res, 200, await releaseLinks()), { auth: true });
 	ctx.http.get("/presence", (req, res, routeCtx) =>
 		handlePresence(req, res, routeCtx), { auth: true });
 	ctx.http.get("/discord/artwork", (req, res, routeCtx) =>
