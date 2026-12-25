@@ -1,7 +1,6 @@
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::Path;
-use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
@@ -13,7 +12,7 @@ const RELEASE_URL: &str =
 const ZIP_SHA256: &str = "b314d0bed9cf0607d4110eed2f8e9a8b4247db019b7243999dcfb0bcb54737be";
 const BRIDGE_NAME: &str = "bridge.exe";
 
-pub fn download(force: bool) -> Result<(), String> {
+pub async fn download(force: bool) -> Result<(), String> {
     let path = config::bridge_path()?;
 
     if path.is_file() && !force {
@@ -21,27 +20,15 @@ pub fn download(force: bool) -> Result<(), String> {
         return Ok(());
     }
 
-    let zip = fetch_zip()?;
+    let client = crate::http::client().map_err(|e| e.to_string())?;
+    let zip = crate::http::bytes(client.get(RELEASE_URL), 16 * 1024 * 1024)
+        .await
+        .map_err(|e| format!("cannot download rpc-bridge: {e}"))?;
     check_sha256(&zip, ZIP_SHA256)?;
     let exe = extract_bridge(&zip)?;
     write_bridge(&path, &exe)?;
     println!("{}", path.display());
     Ok(())
-}
-
-fn fetch_zip() -> Result<Vec<u8>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(60)))
-        .build()
-        .into();
-    let mut response = agent
-        .get(RELEASE_URL)
-        .call()
-        .map_err(|error| format!("cannot download rpc-bridge: {error}"))?;
-    response
-        .body_mut()
-        .read_to_vec()
-        .map_err(|error| format!("cannot read rpc-bridge download: {error}"))
 }
 
 fn check_sha256(bytes: &[u8], expected: &str) -> Result<(), String> {

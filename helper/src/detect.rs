@@ -1,11 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use crate::worker::lock;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::Duration;
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, System, UpdateKind};
+use tokio::task::spawn_blocking;
 
 use crate::activity::detected_activity;
 use crate::detectable::{self, DetectableDb, DetectedGame, ProcessInfo};
@@ -15,27 +16,22 @@ use crate::ipc::Live;
 const SCAN: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(60);
 
-pub fn start(discord: Discord, live: Arc<Mutex<Live>>) {
-    thread::spawn(move || watch(discord, live));
-}
-
-fn watch(discord: Discord, live: Arc<Mutex<Live>>) {
+pub async fn watch(discord: Discord, live: Arc<Mutex<Live>>) {
     let mut db = None;
     let mut started: HashMap<String, i64> = HashMap::new();
-    let mut last_ids = HashSet::new();
     let mut next_fetch = std::time::Instant::now();
 
     loop {
         if std::time::Instant::now() >= next_fetch {
-            match load_db(&discord, db.is_none()) {
+            match load_db(&discord, db.is_none()).await {
                 Ok((loaded, refresh_after)) => {
-                    db = Some(loaded);
+                    db = Some(Arc::new(loaded));
                     next_fetch = std::time::Instant::now() + refresh_after;
                 }
                 Err(error) => {
                     crate::log::verbose(format!("detectable list unavailable: {error}"));
                     if db.is_none() {
-                        publish(&live, &[], &mut started, &mut last_ids);
+                        publish(&live, &[], &mut started);
                     }
                     next_fetch = std::time::Instant::now() + RETRY;
                 }
@@ -43,30 +39,35 @@ fn watch(discord: Discord, live: Arc<Mutex<Live>>) {
         }
 
         if let Some(db) = db.as_ref() {
-            let games = db.detect(&list_processes());
-            publish(&live, &games, &mut started, &mut last_ids);
+            let db = Arc::clone(db);
+            match spawn_blocking(move || db.detect(&list_processes())).await {
+                Ok(games) => publish(&live, &games, &mut started),
+                Err(error) => crate::log::verbose(format!("process scan failed: {error}")),
+            }
         }
 
-        thread::sleep(SCAN);
+        tokio::time::sleep(SCAN).await;
     }
 }
 
-fn load_db(discord: &Discord, allow_cache: bool) -> Result<(DetectableDb, Duration), String> {
+async fn load_db(discord: &Discord, allow_cache: bool) -> Result<(DetectableDb, Duration), String> {
     if allow_cache {
-        if let Some((cached, false)) = detectable::load_cache() {
+        if let Some((cached, false)) = load_cache().await {
             return Ok((cached, detectable::CACHE_MAX_AGE));
         }
     }
 
-    match discord.fetch_detectable_or_server() {
-        Ok(db) => {
+    match discord.fetch_detectable_or_server().await {
+        Ok(db) => spawn_blocking(move || {
             if let Err(error) = detectable::save_cache(&db) {
                 crate::log::verbose(format!("cannot save detectable cache: {error}"));
             }
-            Ok((db, detectable::CACHE_MAX_AGE))
-        }
+            (db, detectable::CACHE_MAX_AGE)
+        })
+        .await
+        .map_err(|error| error.to_string()),
         Err(error) => {
-            if let Some((cached, _)) = detectable::load_cache() {
+            if let Some((cached, _)) = load_cache().await {
                 crate::log::verbose(format!("detectable refresh failed, using cache: {error}"));
                 Ok((cached, RETRY))
             } else {
@@ -76,18 +77,20 @@ fn load_db(discord: &Discord, allow_cache: bool) -> Result<(DetectableDb, Durati
     }
 }
 
-fn publish(
-    live: &Arc<Mutex<Live>>,
-    games: &[DetectedGame],
-    started: &mut HashMap<String, i64>,
-    last_ids: &mut HashSet<String>,
-) {
+async fn load_cache() -> Option<(DetectableDb, bool)> {
+    spawn_blocking(detectable::load_cache).await.ok().flatten()
+}
+
+fn publish(live: &Arc<Mutex<Live>>, games: &[DetectedGame], started: &mut HashMap<String, i64>) {
     let ids = detectable::detected_ids(games);
-    if ids == *last_ids {
-        return;
+    started.retain(|id, _| ids.contains(id));
+    // A replacement detector can inherit a snapshot from the previous worker.
+    {
+        let state = lock(live);
+        if state.scanned.len() == ids.len() && ids.iter().all(|id| state.scanned.contains_key(id)) {
+            return;
+        }
     }
-    *last_ids = ids;
-    started.retain(|id, _| last_ids.contains(id));
 
     let mut scanned = HashMap::new();
     for game in games {
@@ -98,7 +101,7 @@ fn publish(
         );
     }
 
-    let mut state = live.lock().unwrap_or_else(|error| error.into_inner());
+    let mut state = lock(live);
     state.scanned = scanned;
     state.changed();
 }
@@ -177,6 +180,19 @@ fn process_info(cmd: &[OsString], exe: Option<&Path>, environ: &[OsString]) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_detector_clears_a_closed_game() {
+        let live = Arc::new(Mutex::new(Live::default()));
+        let game = DetectedGame {
+            id: "1".into(),
+            name: "Game".into(),
+        };
+        publish(&live, &[game], &mut HashMap::new());
+        assert_eq!(lock(&live).scanned.len(), 1);
+        publish(&live, &[], &mut HashMap::new());
+        assert!(lock(&live).scanned.is_empty());
+    }
 
     #[test]
     fn keeps_game_arguments_and_prefers_steam_app_id() {

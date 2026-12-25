@@ -1,145 +1,163 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use ureq::Agent;
 
 use crate::config::ServerLink;
-
-#[derive(Clone)]
-struct Target {
-    activity_url: String,
-    application_url: String,
-    detectable_url: String,
-    token: String,
-    server: String,
-}
+use crate::http;
 
 #[derive(Clone)]
 pub struct Api {
-    agent: Agent,
-    targets: Vec<Target>,
+    pub client: reqwest::Client,
+    servers: Arc<[ServerLink]>,
 }
 
 impl Api {
-    pub fn new(servers: &[ServerLink]) -> Self {
-        let agent: Agent = Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(60)))
-            .build()
-            .into();
-
-        Self {
-            agent,
-            targets: servers
-                .iter()
-                .map(|link| Target {
-                    activity_url: format!("{}/plugins/sharkord-rpc/activity", link.server),
-                    application_url: format!(
-                        "{}/plugins/sharkord-rpc/discord/application",
-                        link.server
-                    ),
-                    detectable_url: format!(
-                        "{}/plugins/sharkord-rpc/discord/detectable",
-                        link.server
-                    ),
-                    token: link.token.clone(),
-                    server: link.server.clone(),
-                })
-                .collect(),
-        }
-    }
-
-    pub fn post_activities(&self, server: usize, activities: &[Value]) -> Result<(), String> {
-        let target = &self.targets[server];
-        self.agent
-            .post(&target.activity_url)
-            .config()
-            .timeout_global(Some(Duration::from_secs(10)))
-            .build()
-            .header("Authorization", &format!("Bearer {}", target.token))
-            .send_json(json!({ "activities": activities }))
-            .map(|_| ())
-            .map_err(|error| format!("{}: {error}", target.server))
+    pub fn new(servers: &[ServerLink]) -> reqwest::Result<Self> {
+        Ok(Self {
+            client: http::client()?,
+            servers: servers.into(),
+        })
     }
 
     pub fn server_count(&self) -> usize {
-        self.targets.len()
+        self.servers.len()
     }
 
-    pub fn session_request(
+    pub async fn post_activities(&self, server: usize, activities: &[Value]) -> Result<(), String> {
+        let target = &self.servers[server];
+        self.client
+            .post(format!("{}/plugins/sharkord-rpc/activity", target.server))
+            .timeout(Duration::from_secs(10))
+            .bearer_auth(&target.token)
+            .json(&json!({ "activities": activities }))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map(|_| ())
+            .map_err(|error| format!("{}: {}", target.server, error.without_url()))
+    }
+
+    pub async fn session_request(
         &self,
         server: usize,
         route: &str,
         body: Value,
     ) -> Result<Value, String> {
-        let target = &self.targets[server];
-        let mut response = self
-            .agent
+        let target = &self.servers[server];
+        let request = self
+            .client
             .post(format!("{}/plugins/sharkord-rpc/{route}", target.server))
-            .header("Authorization", &format!("Bearer {}", target.token))
-            .send_json(&body)
-            .map_err(|error| error.to_string())?;
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(64 * 1024)
-            .read_to_vec()
-            .map_err(|error| error.to_string())?;
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+            .bearer_auth(&target.token)
+            .json(&body);
+        http::json(request, 64 * 1024).await
     }
 
-    pub fn application_rpc(&self, client_id: &str) -> Result<Value, String> {
-        self.first_json(|target| {
-            self.get_json(
-                &format!("{}/{client_id}", target.application_url),
-                &target.token,
-                1024 * 1024,
-            )
-        })
+    pub async fn application_rpc(&self, client_id: &str) -> Result<Value, String> {
+        self.first_json(&format!("application/{client_id}"), 1024 * 1024)
+            .await
     }
 
-    pub fn detectable(&self) -> Result<(Value, Value), String> {
-        let body = self.first_json(|target| {
-            self.get_json(&target.detectable_url, &target.token, 32 * 1024 * 1024)
-        })?;
+    pub async fn detectable(&self) -> Result<(Value, Value), String> {
+        let mut body = self.first_json("detectable", 32 * 1024 * 1024).await?;
         let apps = body
-            .get("apps")
-            .cloned()
+            .get_mut("apps")
+            .map(Value::take)
             .ok_or_else(|| "detectable apps missing".to_string())?;
         let exclusions = body
-            .get("exclusions")
-            .cloned()
+            .get_mut("exclusions")
+            .map(Value::take)
             .unwrap_or_else(|| json!({ "executables": [], "patterns": [] }));
-
         Ok((apps, exclusions))
     }
 
-    fn first_json(&self, send: impl Fn(&Target) -> Result<Value, String>) -> Result<Value, String> {
+    async fn first_json(&self, route: &str, limit: usize) -> Result<Value, String> {
         let mut errors = Vec::new();
-
-        for target in &self.targets {
-            match send(target) {
+        for target in self.servers.iter() {
+            let request = self
+                .client
+                .get(format!(
+                    "{}/plugins/sharkord-rpc/discord/{route}",
+                    target.server
+                ))
+                .bearer_auth(&target.token);
+            match http::json(request, limit).await {
                 Ok(value) => return Ok(value),
                 Err(error) => errors.push(format!("{}: {error}", target.server)),
             }
         }
-
         Err(errors.join("; "))
     }
+}
 
-    fn get_json(&self, url: &str, token: &str, limit: u64) -> Result<Value, String> {
-        let mut response = self
-            .agent
-            .get(url)
-            .header("Authorization", &format!("Bearer {token}"))
-            .call()
-            .map_err(|error| error.to_string())?;
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(limit)
-            .read_to_vec()
-            .map_err(|error| error.to_string())?;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::timeout;
 
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    async fn receive(listener: &TcpListener, route: &str) -> (TcpStream, Value) {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut headers = (&mut reader).lines();
+        let line = headers.next_line().await.unwrap().unwrap();
+        assert_eq!(line, format!("POST /plugins/sharkord-rpc/{route} HTTP/1.1"));
+        let mut length = 0;
+        let mut authenticated = false;
+        while let Some(header) = headers.next_line().await.unwrap() {
+            if header.is_empty() {
+                break;
+            }
+            let (key, value) = header.split_once(": ").unwrap();
+            if key.eq_ignore_ascii_case("content-length") {
+                length = value.parse().unwrap();
+            }
+            if key.eq_ignore_ascii_case("authorization") {
+                authenticated = value == "Bearer test";
+            }
+        }
+        assert!(authenticated);
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).await.unwrap();
+        (reader.into_inner(), serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn publishes_while_the_same_server_holds_an_event_poll() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = Api {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            servers: Arc::new([ServerLink {
+                server: format!("http://{}", listener.local_addr().unwrap()),
+                token: "test".into(),
+            }]),
+        };
+        let client = api.clone();
+        let poll = tokio::spawn(async move {
+            client
+                .session_request(0, "events", json!({"ack":"received"}))
+                .await
+        });
+        let (mut events, request) = receive(&listener, "events").await;
+        assert_eq!(request["ack"], "received");
+        let post =
+            tokio::spawn(async move { api.post_activities(0, &[json!({"name":"Example"})]).await });
+        let (mut activity, request) =
+            timeout(Duration::from_secs(2), receive(&listener, "activity"))
+                .await
+                .unwrap();
+        assert_eq!(request["activities"][0]["name"], "Example");
+        activity
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .await
+            .unwrap();
+        post.await.unwrap().unwrap();
+        assert!(!poll.is_finished());
+        events
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"event\":null}")
+            .await
+            .unwrap();
+        assert_eq!(poll.await.unwrap().unwrap(), json!({"event":null}));
     }
 }

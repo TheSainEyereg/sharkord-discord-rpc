@@ -3,10 +3,14 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::thread;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio::task::{spawn_blocking, JoinSet};
+use tokio::time::sleep;
+
 use crate::config;
+use crate::worker::{lock, supervise};
 
 const POLL: Duration = Duration::from_millis(150);
 const RETRY_DELAY: Duration = Duration::from_secs(30);
@@ -22,11 +26,18 @@ struct Prefix {
     game_running: bool,
 }
 
-struct Watch {
-    child: Child,
+#[derive(Default)]
+struct Watcher {
+    children: HashMap<String, Child>,
+    failed_at: HashMap<String, Instant>,
+    warned_late: HashSet<String>,
+    seen_game: HashSet<String>,
+    finished: HashSet<String>,
+    game_gone_at: HashMap<String, Instant>,
+    scanned: bool,
 }
 
-pub fn start(enabled: bool) {
+pub fn start(enabled: bool, workers: &mut JoinSet<()>) {
     if !enabled {
         eprintln!("For Proton/Wine games, set PROTON_DISCORD_BRIDGE=1.");
         return;
@@ -42,39 +53,55 @@ pub fn start(enabled: bool) {
         }
     };
 
-    thread::spawn(move || {
-        if let Err(error) = watch(bridge) {
-            eprintln!("proton bridge watcher failed: {error}");
-        }
-    });
+    // A replacement worker must keep ownership of already running children.
+    let watcher = Arc::new(Mutex::new(Watcher::default()));
+    workers.spawn(supervise("Proton bridge watcher", move || {
+        watch(bridge, watcher)
+    }));
 }
 
-fn watch(bridge: PathBuf) -> Result<(), String> {
-    let mut children: HashMap<String, Watch> = HashMap::new();
-    let mut failed_at: HashMap<String, Instant> = HashMap::new();
-    let mut warned_late: HashSet<String> = HashSet::new();
-    let mut seen_game: HashSet<String> = HashSet::new();
-    let mut finished: HashSet<String> = HashSet::new();
-    let mut game_gone_at: HashMap<String, Instant> = HashMap::new();
-    let mut first_scan = true;
-
+async fn watch(bridge: PathBuf, watcher: Arc<Mutex<Watcher>>) {
     loop {
+        let state = watcher.clone();
+        let path = bridge.clone();
+        // Keep /proc walks and process management off the IPC runtime.
+        if spawn_blocking(move || lock(&state).poll(&path))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        sleep(POLL).await;
+    }
+}
+
+impl Watcher {
+    fn poll(&mut self, bridge: &Path) {
+        let Self {
+            children,
+            failed_at,
+            warned_late,
+            seen_game,
+            finished,
+            game_gone_at,
+            scanned,
+        } = self;
         let prefixes = scan_prefixes();
         let install_scripts = running_install_scripts();
         let live: HashSet<String> = prefixes.iter().map(|prefix| prefix.path.clone()).collect();
 
         let mut exited = Vec::new();
-        children.retain(|path, watch| {
+        children.retain(|path, child| {
             if live.contains(path) {
-                if matches!(watch.child.try_wait(), Ok(None)) {
+                if matches!(child.try_wait(), Ok(None)) {
                     true
                 } else {
                     exited.push(path.clone());
                     false
                 }
             } else {
-                let _ = watch.child.kill();
-                let _ = watch.child.wait();
+                let _ = child.kill();
+                let _ = child.wait();
                 false
             }
         });
@@ -101,12 +128,12 @@ fn watch(bridge: PathBuf) -> Result<(), String> {
                     .entry(prefix.path.clone())
                     .or_insert_with(Instant::now);
                 if gone_at.elapsed() >= GAME_EXIT_GRACE && finished.insert(prefix.path.clone()) {
-                    stop_our_bridge(&prefix.path, &mut children);
+                    stop_our_bridge(&prefix.path, children);
                 }
                 continue;
             }
 
-            if first_scan
+            if !*scanned
                 && prefix.game_running
                 && !prefix.foreign_bridge
                 && !prefix.our_bridge
@@ -154,20 +181,12 @@ fn watch(bridge: PathBuf) -> Result<(), String> {
                 continue;
             }
 
-            match spawn_bridge(prefix, &bridge) {
-                Ok(mut child) => {
-                    thread::sleep(Duration::from_millis(150));
-                    match child.try_wait() {
-                        Ok(Some(_)) => {
-                            crate::log::verbose(format!("Wine bridge exited for {}", prefix.path));
-                            failed_at.insert(prefix.path.clone(), Instant::now());
-                        }
-                        _ => {
-                            crate::log::verbose(format!("started Wine bridge for {}", prefix.path));
-                            failed_at.remove(&prefix.path);
-                            children.insert(prefix.path.clone(), Watch { child });
-                        }
-                    }
+            match spawn_bridge(prefix, bridge) {
+                Ok(child) => {
+                    // The next poll checks for an early exit after the same 150 ms delay.
+                    children.insert(prefix.path.clone(), child);
+                    failed_at.remove(&prefix.path);
+                    crate::log::verbose(format!("started Wine bridge for {}", prefix.path));
                 }
                 Err(error) => {
                     eprintln!("wine bridge failed for {}: {error}", prefix.path);
@@ -177,15 +196,14 @@ fn watch(bridge: PathBuf) -> Result<(), String> {
         }
 
         stop_orphaned_bridges(&live);
-        first_scan = false;
-        thread::sleep(POLL);
+        *scanned = true;
     }
 }
 
-fn stop_our_bridge(prefix: &str, children: &mut HashMap<String, Watch>) {
-    if let Some(mut watch) = children.remove(prefix) {
-        let _ = watch.child.kill();
-        let _ = watch.child.wait();
+fn stop_our_bridge(prefix: &str, children: &mut HashMap<String, Child>) {
+    if let Some(mut child) = children.remove(prefix) {
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     // wine reparents bridge.exe, so killing the Child handle is not enough.

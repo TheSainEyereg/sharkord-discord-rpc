@@ -2,8 +2,8 @@ use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
-use std::thread;
 use std::time::{Duration, Instant};
+use tokio::time::sleep;
 
 use crate::config;
 
@@ -84,7 +84,7 @@ impl Control {
         Ok(!self.status_path().try_exists()?)
     }
 
-    pub fn stop(&self) -> io::Result<bool> {
+    pub async fn stop(&self) -> io::Result<bool> {
         if !self.running()? {
             return Ok(false);
         }
@@ -101,12 +101,12 @@ impl Control {
                     "helper did not stop",
                 ));
             }
-            thread::sleep(Duration::from_millis(50));
+            sleep(Duration::from_millis(50)).await;
         }
         Ok(true)
     }
 
-    pub fn start(&self) -> io::Result<()> {
+    pub async fn start(&self) -> io::Result<()> {
         if self.running()? {
             println!("Helper is already running.");
             return Ok(());
@@ -148,7 +148,7 @@ impl Control {
                     "helper startup not confirmed",
                 ));
             }
-            thread::sleep(Duration::from_millis(50));
+            sleep(Duration::from_millis(50)).await;
         }
     }
 }
