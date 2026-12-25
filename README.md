@@ -27,7 +27,7 @@ To [start the helper at login](helper/README.md#start-at-login), run `sharkord-r
 
 ### Build from source
 
-You need a Rust toolchain (1.88 or later).
+You need a Rust toolchain (1.95 or later).
 
 ```sh
 cargo build --release --manifest-path helper/Cargo.toml

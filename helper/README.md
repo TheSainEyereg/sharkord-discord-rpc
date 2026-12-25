@@ -26,7 +26,7 @@ The commands below assume the helper is on your `PATH`. To run it from the curre
 
 ## Build from source
 
-You need a Rust toolchain (1.88 or later).
+You need a Rust toolchain (1.95 or later).
 
 ```sh
 cargo build --release --manifest-path helper/Cargo.toml

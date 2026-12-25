@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
@@ -9,34 +9,21 @@ use crate::config;
 
 // The OS releases the lock even after a crash. Never delete or replace the lock file.
 fn try_lock(path: &Path) -> io::Result<Option<File>> {
-    let mut options = OpenOptions::new();
-    options.create(true).write(true);
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path);
+    // Older Windows helpers deny sharing before we can try the file lock.
     #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        match options.share_mode(0).open(path) {
-            Ok(file) => Ok(Some(file)),
-            Err(e) if e.raw_os_error() == Some(32) => Ok(None),
-            Err(e) => Err(e),
-        }
+    if matches!(&file, Err(error) if error.raw_os_error() == Some(32)) {
+        return Ok(None);
     }
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        unsafe extern "C" {
-            fn flock(fd: i32, operation: i32) -> i32;
-        }
-        let file = options.open(path)?;
-        // LOCK_EX | LOCK_NB. File::try_lock requires Rust 1.89.
-        if unsafe { flock(file.as_raw_fd(), 2 | 4) } == 0 {
-            return Ok(Some(file));
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::WouldBlock {
-            Ok(None)
-        } else {
-            Err(error)
-        }
+    let file = file?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
     }
 }
 
@@ -163,5 +150,36 @@ impl Control {
             }
             thread::sleep(Duration::from_millis(50));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn recognizes_an_older_windows_helper() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("sharkord-legacy-lock-{}", process::id()));
+        let old = File::options()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(try_lock(&path).unwrap().is_none());
+        drop(old);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn instance_lock_is_exclusive_until_the_file_is_dropped() {
+        let path = std::env::temp_dir().join(format!("sharkord-lock-{}", process::id()));
+        let first = try_lock(&path).unwrap().unwrap();
+        assert!(try_lock(&path).unwrap().is_none());
+        drop(first);
+        assert!(try_lock(&path).unwrap().is_some());
+        fs::remove_file(path).unwrap();
     }
 }

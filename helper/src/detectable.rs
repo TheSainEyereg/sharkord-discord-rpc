@@ -1,14 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config;
 
-const CACHE_MAX_AGE_SECS: u64 = 24 * 60 * 60;
+pub const CACHE_MAX_AGE: Duration = Duration::from_hours(24);
 
 #[derive(Clone)]
 pub struct DetectableDb {
@@ -79,7 +79,7 @@ pub fn load_cache() -> Option<(DetectableDb, bool)> {
     let path = cache_path().ok()?;
     let text = fs::read_to_string(&path).ok()?;
     let cache: CacheFile = serde_json::from_str(&text).ok()?;
-    let stale = now_secs().saturating_sub(cache.fetched_at) > CACHE_MAX_AGE_SECS;
+    let stale = now_secs().saturating_sub(cache.fetched_at) > CACHE_MAX_AGE.as_secs();
     Some((
         DetectableDb::from_parts(cache.apps, cache.exclusions),
         stale,
