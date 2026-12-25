@@ -1,10 +1,29 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::Url;
 use serde_json::{json, Value};
 
 use crate::config::ServerLink;
 use crate::http;
+
+fn endpoint(link: &ServerLink, route: &str) -> Result<Url, String> {
+    let mut url = Url::parse(&format!(
+        "{}/plugins/sharkord-rpc/{route}",
+        link.server.trim_end_matches('/')
+    ))
+    .map_err(|error| error.to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("server URL must use HTTP or HTTPS".into());
+    }
+    // The account label belongs to the saved link, not HTTP authentication.
+    url.set_password(None)
+        .map_err(|_| "invalid server URL".to_string())?;
+    url.set_username("")
+        .map_err(|_| "invalid server URL".to_string())?;
+    Ok(url)
+}
 
 #[derive(Clone)]
 pub struct Api {
@@ -27,7 +46,7 @@ impl Api {
     pub async fn post_activities(&self, server: usize, activities: &[Value]) -> Result<(), String> {
         let target = &self.servers[server];
         self.client
-            .post(format!("{}/plugins/sharkord-rpc/activity", target.server))
+            .post(endpoint(target, "activity")?)
             .timeout(Duration::from_secs(10))
             .bearer_auth(&target.token)
             .json(&json!({ "activities": activities }))
@@ -47,7 +66,7 @@ impl Api {
         let target = &self.servers[server];
         let request = self
             .client
-            .post(format!("{}/plugins/sharkord-rpc/{route}", target.server))
+            .post(endpoint(target, route)?)
             .bearer_auth(&target.token)
             .json(&body);
         http::json(request, 64 * 1024).await
@@ -73,14 +92,19 @@ impl Api {
 
     async fn first_json(&self, route: &str, limit: usize) -> Result<Value, String> {
         let mut errors = Vec::new();
+        let mut tried = HashSet::new();
         for target in self.servers.iter() {
-            let request = self
-                .client
-                .get(format!(
-                    "{}/plugins/sharkord-rpc/discord/{route}",
-                    target.server
-                ))
-                .bearer_auth(&target.token);
+            let url = match endpoint(target, &format!("discord/{route}")) {
+                Ok(url) => url,
+                Err(error) => {
+                    errors.push(error);
+                    continue;
+                }
+            };
+            if !tried.insert(url.clone()) {
+                continue;
+            }
+            let request = self.client.get(url).bearer_auth(&target.token);
             match http::json(request, limit).await {
                 Ok(value) => return Ok(value),
                 Err(error) => errors.push(format!("{}: {error}", target.server)),
@@ -97,7 +121,7 @@ mod tests {
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::timeout;
 
-    async fn receive(listener: &TcpListener, route: &str) -> (TcpStream, Value) {
+    async fn receive(listener: &TcpListener, route: &str, token: &str) -> (TcpStream, Value) {
         let (socket, _) = listener.accept().await.unwrap();
         let mut reader = BufReader::new(socket);
         let mut headers = (&mut reader).lines();
@@ -114,7 +138,7 @@ mod tests {
                 length = value.parse().unwrap();
             }
             if key.eq_ignore_ascii_case("authorization") {
-                authenticated = value == "Bearer test";
+                authenticated = value == format!("Bearer {token}");
             }
         }
         assert!(authenticated);
@@ -124,14 +148,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn proxy_tries_the_same_address_only_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let api = Api {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            servers: Arc::new([
+                ServerLink {
+                    server: format!("http://alice@{address}"),
+                    token: "first".into(),
+                },
+                ServerLink {
+                    server: format!("http://bob@{address}"),
+                    token: "second".into(),
+                },
+            ]),
+        };
+
+        let request = tokio::spawn(async move { api.application_rpc("123").await });
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut headers = (&mut reader).lines();
+        assert_eq!(
+            headers.next_line().await.unwrap().unwrap(),
+            "GET /plugins/sharkord-rpc/discord/application/123 HTTP/1.1"
+        );
+        while !headers.next_line().await.unwrap().unwrap().is_empty() {}
+        reader
+            .into_inner()
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(timeout(Duration::from_secs(2), request)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+    }
+
+    #[tokio::test]
     async fn publishes_while_the_same_server_holds_an_event_poll() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = Api {
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
-            servers: Arc::new([ServerLink {
-                server: format!("http://{}", listener.local_addr().unwrap()),
-                token: "test".into(),
-            }]),
+            servers: Arc::new([
+                ServerLink {
+                    server: format!("http://alice@{}", listener.local_addr().unwrap()),
+                    token: "alice-token".into(),
+                },
+                ServerLink {
+                    server: format!("http://bob@{}", listener.local_addr().unwrap()),
+                    token: "bob-token".into(),
+                },
+            ]),
         };
         let client = api.clone();
         let poll = tokio::spawn(async move {
@@ -139,14 +208,16 @@ mod tests {
                 .session_request(0, "events", json!({"ack":"received"}))
                 .await
         });
-        let (mut events, request) = receive(&listener, "events").await;
+        let (mut events, request) = receive(&listener, "events", "alice-token").await;
         assert_eq!(request["ack"], "received");
         let post =
-            tokio::spawn(async move { api.post_activities(0, &[json!({"name":"Example"})]).await });
-        let (mut activity, request) =
-            timeout(Duration::from_secs(2), receive(&listener, "activity"))
-                .await
-                .unwrap();
+            tokio::spawn(async move { api.post_activities(1, &[json!({"name":"Example"})]).await });
+        let (mut activity, request) = timeout(
+            Duration::from_secs(2),
+            receive(&listener, "activity", "bob-token"),
+        )
+        .await
+        .unwrap();
         assert_eq!(request["activities"][0]["name"], "Example");
         activity
             .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")

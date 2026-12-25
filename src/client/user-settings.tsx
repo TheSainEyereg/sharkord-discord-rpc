@@ -1,5 +1,5 @@
 import { Button, Group, Input } from "@sharkord/ui";
-import { createCallAction, useUserData } from "@sharkord/plugin-sdk/client";
+import { createCallAction, useStoreSelector, useUserData } from "@sharkord/plugin-sdk/client";
 import { useState } from "react";
 import type { TSharkord } from "../contract";
 import { githubUrl } from "../releases";
@@ -7,14 +7,37 @@ import { useHelperDownloadUrl } from "./releases";
 
 const callAction = createCallAction<TSharkord>();
 
+function helperExecutable() {
+	if (typeof navigator === "undefined")
+		return "sharkord-rpc-helper";
+
+	const { platform, userAgent } = navigator;
+
+	if (/^Win/i.test(platform) || /Windows/i.test(userAgent))
+		return ".\\sharkord-rpc-helper.exe";
+
+	if (/^(Mac|Linux)/i.test(platform) || /Macintosh|Linux/i.test(userAgent))
+		return "./sharkord-rpc-helper";
+
+	return "sharkord-rpc-helper";
+}
+
 const UserSettings = () => {
+	const userId = useStoreSelector((state) =>
+		state.ownUserId);
+
 	const downloadUrl = useHelperDownloadUrl();
 	const { data, loading, save } = useUserData<TSharkord>();
 	const [token, setToken] = useState("");
 	const [busy, setBusy] = useState(false);
 	const linked = Boolean(data.helperToken) || Boolean(token);
 	const shown = token || data.helperToken || "";
-	const server = typeof window === "undefined" ? "" : window.location.origin;
+
+	const server = typeof window !== "undefined" && userId !== undefined
+		? `${window.location.protocol}//${userId}@${window.location.host}`
+		: undefined;
+
+	const command = server ? `${helperExecutable()} --server ${server} --token ${shown}` : "";
 
 	const link = async () => {
 		setBusy(true);
@@ -56,10 +79,7 @@ const UserSettings = () => {
 					? (
 						<>
 							<Input readOnly value={shown} />
-							<Input
-								readOnly
-								value={`sharkord-rpc-helper --server ${server} --token ${shown}`}
-							/>
+							{command && <Input readOnly value={command} />}
 							<Button
 								variant="outline"
 								disabled={busy || loading}

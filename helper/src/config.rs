@@ -64,6 +64,8 @@ Start the helper before launching a game.
 Server options:
       --server <URL>          Save a server and run. Requires --token.
       --token <TOKEN>         Pairing token from Sharkord. Requires --server.
+                              Use https://user@chat.example.com to save
+                              separate accounts on the same server.
 
 Server actions:
       --list                  List saved server URLs.
@@ -600,6 +602,29 @@ mod tests {
 
         assert_eq!(servers.len(), 2);
         assert_eq!(servers[0].token, "new");
+    }
+
+    #[test]
+    fn account_labels_keep_links_to_the_same_server_separate() {
+        let mut servers = Vec::new();
+        for address in [
+            "https://chat.example",
+            "https://alice@chat.example",
+            "https://bob@chat.example",
+        ] {
+            upsert(&mut servers, link(address.into(), "first".into()).unwrap());
+        }
+        let alice = "https://alice@chat.example";
+        upsert(
+            &mut servers,
+            link(format!("{alice}/"), "replacement".into()).unwrap(),
+        );
+        assert_eq!(servers.len(), 3);
+        assert_eq!(servers[1].token, "replacement");
+        remove(&mut servers, alice).unwrap();
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0].server, "https://chat.example");
+        assert_eq!(servers[1].server, "https://bob@chat.example");
     }
 
     #[test]
