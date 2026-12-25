@@ -10,10 +10,14 @@ name = "sharkord-rpc-helper"
 path = "src/main.rs"
 
 [dependencies]
-interprocess = "=2.4.11"
+interprocess = { version = "=2.4.11", features = ["tokio"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "gzip", "system-proxy"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
-ureq = { version = "=3.6.0", features = ["json"] }
+tokio = { version = "=1.55.0", features = ["rt", "macros", "io-util", "net", "sync", "time"] }
 zip = { version = "=4.2.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tokio = { version = "=1.55.0", features = ["test-util"] }

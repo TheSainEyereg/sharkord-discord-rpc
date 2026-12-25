@@ -8,11 +8,13 @@ mod detect;
 mod detectable;
 mod discord;
 mod frame;
+mod http;
 mod ipc;
 mod log;
 #[cfg(target_os = "linux")]
 mod proton;
 mod relay;
+mod worker;
 
 use crate::api::Api;
 use crate::config::Command;
@@ -26,7 +28,8 @@ fn main() {
     }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::main(flavor = "current_thread")]
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let command = config::parse_args().unwrap_or_else(|error| {
         eprintln!("error: {error}\n\nTry 'sharkord-rpc-helper --help' for more information.");
         std::process::exit(2);
@@ -46,7 +49,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
-        Command::DownloadBridge { force } => Ok(bridge::download(force)?),
+        Command::DownloadBridge { force } => Ok(bridge::download(force).await?),
         Command::EnableAutostart => Ok(autostart::enable()?),
         Command::DisableAutostart => Ok(autostart::disable()?),
         Command::AutostartStatus => Ok(autostart::status()?),
@@ -57,7 +60,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::Stop => {
             let control = Control::new()?;
             let _guard = control.command_lock()?;
-            control.stop()?;
+            control.stop().await?;
             println!("Stopped");
             Ok(())
         }
@@ -70,9 +73,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if matches!(command, Command::Restart) {
-                control.stop()?;
+                control.stop().await?;
             }
-            Ok(control.start()?)
+            Ok(control.start().await?)
         }
         Command::Remove(server) => {
             let control = Control::new()?;
@@ -80,8 +83,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut stored = config::load()?;
             config::remove(&mut stored.servers, &server)?;
             config::save(&stored)?;
-            if control.stop()? && !stored.servers.is_empty() {
-                control.start()?;
+            if control.stop().await? && !stored.servers.is_empty() {
+                control.start().await?;
             }
             Ok(())
         }
@@ -92,8 +95,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if stored.bridge != enabled {
                 stored.bridge = enabled;
                 config::save(&stored)?;
-                if control.stop()? && !stored.servers.is_empty() {
-                    control.start()?;
+                if control.stop().await? && !stored.servers.is_empty() {
+                    control.start().await?;
                 }
             }
             if enabled {
@@ -127,8 +130,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if stored != previous {
                     config::save(&stored)?;
                 }
-                if (stored != previous || clear_detectable_cache) && control.stop()? {
-                    return Ok(control.start()?);
+                if (stored != previous || clear_detectable_cache) && control.stop().await? {
+                    return Ok(control.start().await?);
                 }
             }
             let Some(_instance) = control.acquire()? else {
@@ -145,10 +148,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             for link in &stored.servers {
                 log::verbose(&link.server);
             }
-            let api = Api::new(&stored.servers);
-            #[cfg(target_os = "linux")]
-            proton::start(stored.bridge);
-            ipc::serve(api.clone(), Discord::new(api), &control)?;
+            let api = Api::new(&stored.servers)?;
+            ipc::serve(api.clone(), Discord::new(api), &control, stored.bridge).await?;
             Ok(())
         }
     }

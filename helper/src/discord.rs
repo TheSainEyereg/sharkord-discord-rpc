@@ -1,35 +1,29 @@
+use crate::worker::lock;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
-use ureq::Agent;
 
 use crate::api::Api;
 use crate::detectable::{self, DetectableDb};
+use crate::http;
 
 #[derive(Clone)]
 pub struct Discord {
-    agent: Agent,
     names: Arc<Mutex<HashMap<String, String>>>,
     api: Api,
 }
 
 impl Discord {
     pub fn new(api: Api) -> Self {
-        let agent: Agent = Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(5)))
-            .build()
-            .into();
-
         Self {
-            agent,
             names: Arc::new(Mutex::new(HashMap::new())),
             api,
         }
     }
 
-    pub fn application_name(&self, client_id: &str) -> Option<String> {
+    pub async fn application_name(&self, client_id: &str) -> Option<String> {
         if !valid_application_id(client_id) {
             return None;
         }
@@ -38,14 +32,14 @@ impl Discord {
             return Some(name);
         }
 
-        match self.fetch_application_name(client_id) {
+        match self.fetch_application_name(client_id).await {
             Ok(name) => {
                 self.store(client_id, name.clone());
                 Some(name)
             }
             Err(error) => {
                 crate::log::verbose(format!("discord application lookup failed: {error}"));
-                match self.api.application_rpc(client_id) {
+                match self.api.application_rpc(client_id).await {
                     Ok(body) => {
                         if let Some(name) = name_from_rpc(&body) {
                             self.store(client_id, name.clone());
@@ -67,79 +61,58 @@ impl Discord {
     }
 
     fn cached(&self, client_id: &str) -> Option<String> {
-        self.names
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(client_id)
-            .cloned()
+        lock(&self.names).get(client_id).cloned()
     }
 
     fn store(&self, client_id: &str, name: String) {
-        self.names
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(client_id.to_string(), name);
+        lock(&self.names).insert(client_id.to_string(), name);
     }
 
-    pub fn fetch_detectable(&self) -> Result<DetectableDb, String> {
-        let agent: Agent = Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(60)))
-            .build()
-            .into();
-        let apps = get_json(
-            &agent,
-            "https://discord.com/api/v10/applications/detectable",
+    async fn fetch_detectable(&self) -> Result<(Value, Value), String> {
+        let client = &self.api.client;
+        let apps = http::json(
+            client.get("https://discord.com/api/v10/applications/detectable"),
             32 * 1024 * 1024,
-        )?;
-        let exclusions = get_json(
-            &agent,
-            "https://discord.com/api/v10/games/detectable/exclusions",
+        )
+        .await?;
+        let exclusions = http::json(
+            client.get("https://discord.com/api/v10/games/detectable/exclusions"),
             1024 * 1024,
         )
+        .await
         .unwrap_or_else(|error| {
             crate::log::verbose(format!("detectable exclusions unavailable: {error}"));
             serde_json::json!({ "executables": [], "patterns": [] })
         });
-
-        detectable::parse_download(&apps, &exclusions)
+        Ok((apps, exclusions))
     }
 
-    pub fn fetch_detectable_or_server(&self) -> Result<DetectableDb, String> {
-        match self.fetch_detectable() {
+    pub async fn fetch_detectable_or_server(&self) -> Result<DetectableDb, String> {
+        let direct = match self.fetch_detectable().await {
+            Ok(data) => parse_database(data).await,
+            Err(error) => Err(error),
+        };
+        match direct {
             Ok(db) => Ok(db),
             Err(error) => {
                 crate::log::verbose(format!("discord detectable lookup failed: {error}"));
-                let (apps, exclusions) = self.api.detectable()?;
-                detectable::parse_download(&apps, &exclusions)
+                parse_database(self.api.detectable().await?).await
             }
         }
     }
 
-    fn fetch_application_name(&self, client_id: &str) -> Result<String, String> {
+    async fn fetch_application_name(&self, client_id: &str) -> Result<String, String> {
         let url = format!("https://discord.com/api/v10/applications/{client_id}/rpc");
-        let mut response = self
-            .agent
-            .get(&url)
-            .call()
-            .map_err(|error| error.to_string())?;
-        let body: Value = response
-            .body_mut()
-            .read_json()
-            .map_err(|error| error.to_string())?;
-
+        let request = self.api.client.get(url).timeout(Duration::from_secs(5));
+        let body = http::json(request, 1024 * 1024).await?;
         name_from_rpc(&body).ok_or_else(|| "application name missing".to_string())
     }
 }
 
-fn get_json(agent: &Agent, url: &str, limit: u64) -> Result<Value, String> {
-    let mut response = agent.get(url).call().map_err(|error| error.to_string())?;
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()
-        .map_err(|error| error.to_string())?;
-    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+async fn parse_database((apps, exclusions): (Value, Value)) -> Result<DetectableDb, String> {
+    tokio::task::spawn_blocking(move || detectable::parse_download(&apps, &exclusions))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 fn valid_application_id(client_id: &str) -> bool {
