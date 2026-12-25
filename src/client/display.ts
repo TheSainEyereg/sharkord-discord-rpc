@@ -1,5 +1,6 @@
 import { withoutSecrets } from "../activity";
 import type { TActivity, TPresencePush } from "../contract";
+import { activityName } from "./artwork";
 
 export type PublicActivity = Omit<TActivity, "secrets">;
 
@@ -23,7 +24,8 @@ export const heading = (activity: PublicActivity) =>
 	headings[activity.type] ?? "Playing";
 
 export function shortLabel(activity: PublicActivity) {
-	const { name, status_display_type: display, state, details } = activity;
+	const name = activityName(activity);
+	const { status_display_type: display, state, details } = activity;
 	const text = display === 1 ? state : display === 2 ? details : name;
 
 	return `${heading(activity)} ${text?.trim() || name}`;
@@ -49,7 +51,8 @@ export function partyHint({ party }: PublicActivity) {
 }
 
 export function hintLines(activity: PublicActivity) {
-	const { name, details, state } = activity;
+	const name = activityName(activity);
+	const { details, state } = activity;
 	const count = partyLabel(activity);
 	const lines = [];
 

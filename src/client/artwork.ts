@@ -2,6 +2,7 @@ import type { PublicActivity } from "./display";
 
 type Artwork = {
 	icon?: string;
+	name?: string;
 	images: Map<string, string>;
 };
 
@@ -68,6 +69,15 @@ export function assetUrl(app?: string, image?: string) {
 
 export function applicationIcon(app?: string) {
 	return app ? displayUrl(cache.get(app)?.icon) : undefined;
+}
+
+export function activityName(activity: PublicActivity) {
+	const app = activity.application_id;
+
+	if (!proxyFetch || !app || (activity.name && activity.name !== app))
+		return activity.name;
+
+	return cache.get(app)?.name || activity.name;
 }
 
 function appId(resource: string) {
@@ -225,10 +235,15 @@ export async function loadArtwork(activity: PublicActivity, redraw: () => void) 
 	cache.set(app, art);
 
 	const application = lookup(`api/applications/${app}/rpc`, (data) => {
-		const icon = (data as { icon?: string })?.icon;
+		const card = data as { icon?: string; name?: string };
+		const icon = card?.icon;
+		const name = typeof card?.name === "string" ? card.name.trim() : "";
 
 		if (icon && /^[a-f0-9]{32}$/i.test(icon))
 			art.icon = `https://cdn.discordapp.com/app-icons/${app}/${icon}.png`;
+
+		if (name)
+			art.name = name.slice(0, 128);
 	}, redraw);
 
 	const needsKeys = [assets?.large_image, assets?.small_image].some((image) =>

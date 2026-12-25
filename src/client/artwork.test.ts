@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { applicationIcon, assetUrl, clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
+import { activityName, applicationIcon, assetUrl, clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 
 afterEach(clearArtwork);
 
@@ -301,5 +301,49 @@ test("a changed application ignores the previous app retry and loads the new art
 	} finally {
 		request.mockRestore();
 		timers.mockRestore();
+	}
+});
+
+test("with the CDN proxy the client fills a missing application name from /rpc", async () => {
+	const activity = {
+		application_id: "123",
+		name: "123",
+		type: 0,
+		created_at: 1
+	};
+
+	setArtworkProxy(async (path) => {
+		const resource = new URL(path, "https://test.local").searchParams.get("resource")!;
+
+		if (resource.endsWith("/rpc"))
+			return Response.json({ name: "R.E.P.O.", icon: "0123456789abcdef0123456789abcdef" });
+
+		return new Response(new Blob(["image"], { type: "image/png" }));
+	});
+
+	expect(activityName(activity)).toBe("123");
+	await loadArtwork(activity, () => {});
+	expect(activityName(activity)).toBe("R.E.P.O.");
+	expect(activityName({ ...activity, name: "Custom" })).toBe("Custom");
+});
+
+test("without the CDN proxy a missing application name stays as the server sent it", async () => {
+	const activity = {
+		application_id: "123",
+		name: "123",
+		type: 0,
+		created_at: 1
+	};
+
+	const request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+		name: "R.E.P.O.",
+		icon: "0123456789abcdef0123456789abcdef"
+	}));
+
+	try {
+		await loadArtwork(activity, () => {});
+		expect(activityName(activity)).toBe("123");
+	} finally {
+		request.mockRestore();
 	}
 });

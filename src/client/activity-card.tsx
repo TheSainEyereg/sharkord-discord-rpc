@@ -1,7 +1,7 @@
 import { Button, Card, CardTitle, Tooltip } from "@sharkord/ui";
 import { useEffect, useRef, useState } from "react";
 import { SessionButtons } from "./session-buttons";
-import { applicationIcon, assetUrl } from "./artwork";
+import { activityName, applicationIcon, assetUrl } from "./artwork";
 import { heading, hintLines, partyHint, partyLabel, timeLabel, type PublicActivity } from "./display";
 import type { TActivityTimestamps } from "../contract";
 
@@ -56,7 +56,7 @@ function Timer({ timestamps }: { timestamps: TActivityTimestamps }) {
 }
 
 export function ActivityHint({ activity }: { activity: PublicActivity }) {
-	const title = `${heading(activity)} ${activity.name}`;
+	const title = `${heading(activity)} ${activityName(activity)}`;
 	const lines = hintLines(activity);
 
 	return (
@@ -135,7 +135,7 @@ function ActivityPicture({ activity, profile, large, icon, small }: {
 		if (!profile)
 			return fallback;
 
-		const label = `${heading(activity)} ${activity.name}`;
+		const label = `${heading(activity)} ${activityName(activity)}`;
 
 		return (
 			<Tooltip content={<span className="rpc-hint">{label}</span>}>
@@ -146,14 +146,14 @@ function ActivityPicture({ activity, profile, large, icon, small }: {
 
 	function picture(src: string, badge = false) {
 		const isAsset = src !== icon;
-		const title = isAsset ? (src === large ? assets?.large_text : assets?.small_text) : activity.name;
+		const title = isAsset ? (src === large ? assets?.large_text : assets?.small_text) : activityName(activity);
 		const url = isAsset && profile ? (src === large ? assets?.large_url : assets?.small_url) : undefined;
 
 		const image = (
 			<img
 				className="object-cover"
 				src={src}
-				alt={profile ? title || activity.name : ""}
+				alt={profile ? title || activityName(activity) : ""}
 				referrerPolicy="no-referrer"
 				onError={() => {
 					setFailed((previous) =>
@@ -185,7 +185,7 @@ function ActivityPicture({ activity, profile, large, icon, small }: {
 
 		const caption = (
 			<span className="rpc-hint">
-				{title || activity.name}
+				{title || activityName(activity)}
 				{webLink(url) && <span className="block opacity-80">{url}</span>}
 			</span>
 		);
@@ -212,7 +212,8 @@ function ActivityPicture({ activity, profile, large, icon, small }: {
 }
 
 export function ActivityCard({ activity, own, sessionUserId }: { activity: PublicActivity; own: boolean; sessionUserId?: number }) {
-	const { name, timestamps } = activity;
+	const { timestamps } = activity;
+	const name = activityName(activity);
 	const title = heading(activity);
 	const details = linkedText(activity.details, activity.details_url);
 	const state = linkedText(activity.state, activity.state_url);

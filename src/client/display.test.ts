@@ -1,6 +1,8 @@
-import { expect, test } from "bun:test";
-import { assetUrl } from "./artwork";
+import { afterEach, expect, test } from "bun:test";
+import { assetUrl, clearArtwork, loadArtwork, setArtworkProxy } from "./artwork";
 import { hintLines, partyHint, shortLabel, snapshot, timeLabel, updatePresence } from "./display";
+
+afterEach(clearArtwork);
 
 const game = { name: "Chess", type: 0, created_at: 1, state: "Final", details: "Blitz" };
 
@@ -11,6 +13,15 @@ test("short labels use the activity type and requested display field", () => {
 	expect(shortLabel({ ...game, type: 5, status_display_type: 0 })).toBe("Competing in Chess");
 	expect(shortLabel({ ...game, state: " ", status_display_type: 1 })).toBe("Playing Chess");
 	expect(shortLabel({ ...game, details: undefined, status_display_type: 2 })).toBe("Playing Chess");
+});
+
+test("short labels use the proxied application name when the server sent the application id", async () => {
+	const activity = { application_id: "123", name: "123", type: 0, created_at: 1 };
+
+	setArtworkProxy(async () =>
+		Response.json({ name: "Chess", icon: "0123456789abcdef0123456789abcdef" }));
+	await loadArtwork(activity, () => {});
+	expect(shortLabel(activity)).toBe("Playing Chess");
 });
 
 test("the UI snapshot strips secrets from every owner activity before rendering", () => {
