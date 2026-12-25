@@ -4,7 +4,7 @@ import { useCallback, useEffect, useReducer } from "react";
 import { createPortal } from "react-dom";
 import type { TPresencePush, TPublicPush, TSessionNotice, TSharkord } from "../contract";
 import { ActivityCard, ActivityHint, ActivityIcon, TypeIcon } from "./activity-card";
-import { shortLabel, snapshot, updatePresence, type PublicActivity } from "./display";
+import { memberOffline, shortLabel, snapshot, updatePresence, type PublicActivity } from "./display";
 import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
 import { createPresenceRefresh } from "./refresh";
@@ -130,13 +130,23 @@ function activityKey(activity: PublicActivity, position: number) {
 
 let sessions: TSessionNotice[] = [];
 let helperConnected: boolean | undefined;
+let members: { id: number; status?: string }[] = [];
+let ownId: number | undefined;
+
+function hiddenActivity(userId: number) {
+	return userId !== ownId && memberOffline(userId, members);
+}
 
 function content({ userId, kind }: Slot, ownUserId?: number) {
 	if (kind === "inbox")
 		return sessions.length ? <SessionInbox sessions={sessions} /> : null;
 
-	const activities = snapshot.get(userId) ?? [];
+	if (hiddenActivity(userId))
+		return null;
+
 	const own = userId === ownUserId || ownUserId === undefined;
+
+	const activities = snapshot.get(userId) ?? [];
 	const multiple = activities.length > 1;
 
 	if (kind === "control")
@@ -219,13 +229,26 @@ function fetchRoute(path: string, init: RequestInit) {
 	return actions.fetchPluginRoute("sharkord-rpc", path, init);
 }
 
+function visibleActivities() {
+	const lists = [];
+
+	for (const [userId, activities] of snapshot)
+		if (!hiddenActivity(userId))
+			lists.push(activities);
+
+	return lists;
+}
+
 function renderPresence() {
-	syncImages(snapshot.values(), () =>
+	syncImages(visibleActivities(), () =>
 		redraw?.());
 	redraw?.();
 }
 
 function loadUserArtwork(userId: number) {
+	if (hiddenActivity(userId))
+		return;
+
 	for (const activity of snapshot.get(userId) ?? [])
 		void loadArtwork(activity, renderPresence);
 }
@@ -311,6 +334,12 @@ export function Background() {
 	const ownUserId = useStoreSelector((state) =>
 		state.ownUserId);
 
+	const users = useStoreSelector((state) =>
+		state.users);
+
+	members = users;
+	ownId = ownUserId;
+
 	const [, renderSlots] = useReducer((revision: number) =>
 		revision + 1, 0);
 
@@ -363,9 +392,18 @@ export function Background() {
 			cdnEnabled = undefined;
 			sessions = [];
 			helperConnected = undefined;
+			members = [];
+			ownId = undefined;
 			clearArtwork();
 		};
 	}, [renderSlots]);
+
+	useEffect(() => {
+		renderPresence();
+
+		for (const id of snapshot.keys())
+			loadUserArtwork(id);
+	}, [users]);
 
 	const portals = [];
 

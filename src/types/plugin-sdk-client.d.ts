@@ -38,7 +38,10 @@ declare const actions: {
 
 declare const usePush: <C extends { push: unknown }>(handler: (data: C["push"]) => void) => void;
 
-declare const useStoreSelector: <T>(selector: (state: { ownUserId: number | undefined }) => T) => T;
+declare const useStoreSelector: <T>(selector: (state: {
+	ownUserId: number | undefined;
+	users: { id: number; status?: "online" | "idle" | "offline" }[];
+}) => T) => T;
 
 declare const useClientEvent: (event: "connection:restored", handler: () => void) => void;
 

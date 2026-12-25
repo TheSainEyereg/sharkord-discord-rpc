@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { assetUrl, clearArtwork, loadArtwork, setArtworkProxy } from "./artwork";
-import { hintLines, partyHint, shortLabel, snapshot, timeLabel, updatePresence } from "./display";
+import { hintLines, memberOffline, partyHint, shortLabel, snapshot, timeLabel, updatePresence } from "./display";
 
 afterEach(clearArtwork);
 
@@ -22,6 +22,14 @@ test("short labels use the proxied application name when the server sent the app
 		Response.json({ name: "Chess", icon: "0123456789abcdef0123456789abcdef" }));
 	await loadArtwork(activity, () => {});
 	expect(shortLabel(activity)).toBe("Playing Chess");
+});
+
+test("offline and missing members hide activity, idle and online keep it", () => {
+	expect(memberOffline(7, [{ id: 7, status: "offline" }])).toBe(true);
+	expect(memberOffline(7, [])).toBe(true);
+	expect(memberOffline(7, [{ id: 7 }])).toBe(true);
+	expect(memberOffline(7, [{ id: 7, status: "idle" }])).toBe(false);
+	expect(memberOffline(7, [{ id: 7, status: "online" }])).toBe(false);
 });
 
 test("the UI snapshot strips secrets from every owner activity before rendering", () => {

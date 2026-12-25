@@ -13,6 +13,13 @@ export function updatePresence({ userId, activities }: TPresencePush) {
 		snapshot.delete(userId);
 }
 
+export function memberOffline(userId: number, users: { id: number; status?: string }[]) {
+	const user = users.find((item) =>
+		item.id === userId);
+
+	return user?.status !== "online" && user?.status !== "idle";
+}
+
 const headings: Record<number, string> = {
 	0: "Playing",
 	2: "Listening to",
