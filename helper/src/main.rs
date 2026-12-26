@@ -10,6 +10,7 @@ mod discord;
 mod frame;
 mod http;
 mod ipc;
+mod local;
 mod log;
 #[cfg(target_os = "linux")]
 mod proton;
@@ -72,6 +73,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(control.start().await?)
         }
+        Command::PairingCode(code) => local::authorize_pairing(&Control::new()?, &code).await,
         Command::Remove(server) => {
             let control = Control::new()?;
             let _guard = control.command_lock()?;

@@ -1,4 +1,4 @@
-import { actions, useClientEvent, usePush, useStoreSelector, useToast } from "@sharkord/plugin-sdk/client";
+import { actions, useClientEvent, usePush, useStoreSelector, useToast, useUserData } from "@sharkord/plugin-sdk/client";
 import { Button, Popover, PopoverContent, PopoverTrigger, TooltipContent, TooltipRoot, TooltipTrigger } from "@sharkord/ui";
 import { useCallback, useEffect, useReducer } from "react";
 import { createPortal } from "react-dom";
@@ -8,6 +8,7 @@ import { memberOffline, shortLabel, snapshot, updatePresence, type PublicActivit
 import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
 import { createPresenceRefresh } from "./refresh";
+import { useLocalHelperPresence } from "./local-helper";
 import { useHelperDownloadUrl } from "./releases";
 import styles from "./presence.css" with { type: "text" };
 
@@ -129,7 +130,6 @@ function activityKey(activity: PublicActivity, position: number) {
 }
 
 let sessions: TSessionNotice[] = [];
-let helperConnected: boolean | undefined;
 let members: { id: number; status?: string }[] = [];
 let ownId: number | undefined;
 
@@ -137,7 +137,7 @@ function hiddenActivity(userId: number) {
 	return userId !== ownId && memberOffline(userId, members);
 }
 
-function content({ userId, kind }: Slot, ownUserId?: number) {
+function content({ userId, kind }: Slot, ownUserId: number | undefined, helperReachable: boolean | undefined) {
 	if (kind === "inbox")
 		return sessions.length ? <SessionInbox sessions={sessions} /> : null;
 
@@ -150,7 +150,7 @@ function content({ userId, kind }: Slot, ownUserId?: number) {
 	const multiple = activities.length > 1;
 
 	if (kind === "control")
-		return <ActivityMenu activities={activities} connected={helperConnected} />;
+		return <ActivityMenu activities={activities} connected={helperReachable} />;
 
 	if (!activities.length && kind !== "profile")
 		return null;
@@ -214,7 +214,7 @@ function content({ userId, kind }: Slot, ownUserId?: number) {
 	);
 }
 
-type PresenceResponse = { helperConnected: boolean; users: TPresencePush[]; cdnEnabled?: boolean; sessions?: TSessionNotice[] };
+type PresenceResponse = { users: TPresencePush[]; cdnEnabled?: boolean; sessions?: TSessionNotice[] };
 
 let cdnEnabled: boolean | undefined;
 
@@ -222,7 +222,6 @@ let request: {
 	changedUsers: Set<number>;
 	proxyChanged: boolean;
 	sessionsChanged: boolean;
-	helperChanged: boolean;
 } | undefined;
 
 function fetchRoute(path: string, init: RequestInit) {
@@ -290,7 +289,7 @@ function receive(push: TPublicPush) {
 const { refresh, stop } = createPresenceRefresh(async (signal) => {
 	const changedUsers = new Set<number>();
 
-	request = { changedUsers, proxyChanged: false, sessionsChanged: false, helperChanged: false };
+	request = { changedUsers, proxyChanged: false, sessionsChanged: false };
 
 	try {
 		const response = await fetchRoute("/presence", { signal });
@@ -298,13 +297,10 @@ const { refresh, stop } = createPresenceRefresh(async (signal) => {
 		if (!response.ok)
 			throw new Error(`Presence request failed (${response.status})`);
 
-		const { users, cdnEnabled: enabled = false, sessions: inbox, helperConnected: connected }: PresenceResponse = await response.json();
+		const { users, cdnEnabled: enabled = false, sessions: inbox }: PresenceResponse = await response.json();
 
 		if (signal.aborted)
 			return;
-
-		if (!request.helperChanged)
-			helperConnected = connected;
 
 		if (!request.sessionsChanged)
 			sessions = inbox ?? [];
@@ -330,9 +326,12 @@ const { refresh, stop } = createPresenceRefresh(async (signal) => {
 
 export function Background() {
 	const toast = useToast();
+	const { data } = useUserData<TSharkord>();
 
 	const ownUserId = useStoreSelector((state) =>
 		state.ownUserId);
+
+	const helperReachable = useLocalHelperPresence(ownUserId, data.helperToken);
 
 	const users = useStoreSelector((state) =>
 		state.users);
@@ -344,15 +343,8 @@ export function Background() {
 		revision + 1, 0);
 
 	usePush<TSharkord>((push) => {
-		if ("helperConnected" in push) {
-			if (request)
-				request.helperChanged = true;
-
-			helperConnected = push.helperConnected;
-			redraw?.();
-
+		if ("helperConnected" in push)
 			return;
-		}
 
 		if ("message" in push) {
 			toast.info(push.message);
@@ -391,7 +383,6 @@ export function Background() {
 			snapshot.clear();
 			cdnEnabled = undefined;
 			sessions = [];
-			helperConnected = undefined;
 			members = [];
 			ownId = undefined;
 			clearArtwork();
@@ -408,7 +399,7 @@ export function Background() {
 	const portals = [];
 
 	for (const [node, slot] of targets) {
-		const children = content(slot, ownUserId);
+		const children = content(slot, ownUserId, helperReachable);
 
 		if (children)
 			portals.push(createPortal(children, node, slot.key));

@@ -43,7 +43,7 @@ declare const useStoreSelector: <T>(selector: (state: {
 	users: { id: number; status?: "online" | "idle" | "offline" }[];
 }) => T) => T;
 
-declare const useClientEvent: (event: "connection:restored", handler: () => void) => void;
+declare const useClientEvent: (event: "connection:lost" | "connection:restored", handler: () => void) => void;
 
 export {
 	actions,

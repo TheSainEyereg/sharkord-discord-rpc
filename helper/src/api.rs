@@ -1,6 +1,8 @@
+use crate::worker::lock;
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::watch;
 
 use reqwest::Url;
 use serde_json::{json, Value};
@@ -25,28 +27,72 @@ fn endpoint(link: &ServerLink, route: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct LocalClients {
+    pub count: usize,
+    pub disconnected_at: Option<tokio::time::Instant>,
+}
+
 #[derive(Clone)]
 pub struct Api {
     pub client: reqwest::Client,
-    servers: Arc<[ServerLink]>,
+    servers: Arc<Mutex<Vec<ServerLink>>>,
+    clients: Arc<Mutex<Vec<watch::Sender<LocalClients>>>>,
+    offline: bool,
 }
 
 impl Api {
     pub fn new(servers: &[ServerLink]) -> reqwest::Result<Self> {
+        let offline = std::env::var("SHARKORD_RPC_ALLOW_OFFLINE").is_ok_and(|value| value == "1");
         Ok(Self {
+            offline,
             client: http::client()?,
-            servers: servers.into(),
+            servers: Arc::new(Mutex::new(servers.to_vec())),
+            clients: Arc::new(Mutex::new(
+                servers
+                    .iter()
+                    .map(|_| {
+                        watch::Sender::new(LocalClients {
+                            count: usize::from(offline),
+                            disconnected_at: None,
+                        })
+                    })
+                    .collect(),
+            )),
         })
     }
 
     pub fn server_count(&self) -> usize {
-        self.servers.len()
+        lock(&self.servers).len()
+    }
+
+    pub fn links(&self) -> Vec<ServerLink> {
+        lock(&self.servers).clone()
+    }
+
+    pub fn clients(&self, server: usize) -> watch::Sender<LocalClients> {
+        lock(&self.clients)[server].clone()
+    }
+
+    pub fn pair(&self, link: ServerLink) -> (usize, bool) {
+        let mut links = lock(&self.servers);
+        if let Some(index) = crate::config::local_pair_index(&links, &link) {
+            links[index] = link;
+            return (index, false);
+        }
+        let index = links.len();
+        links.push(link);
+        lock(&self.clients).push(watch::Sender::new(LocalClients {
+            count: usize::from(self.offline),
+            disconnected_at: None,
+        }));
+        (index, true)
     }
 
     pub async fn post_activities(&self, server: usize, activities: &[Value]) -> Result<(), String> {
-        let target = &self.servers[server];
+        let target = lock(&self.servers)[server].clone();
         self.client
-            .post(endpoint(target, "activity")?)
+            .post(endpoint(&target, "activity")?)
             .timeout(Duration::from_secs(10))
             .bearer_auth(&target.token)
             .json(&json!({ "activities": activities }))
@@ -63,10 +109,10 @@ impl Api {
         route: &str,
         body: Value,
     ) -> Result<Value, String> {
-        let target = &self.servers[server];
+        let target = lock(&self.servers)[server].clone();
         let request = self
             .client
-            .post(endpoint(target, route)?)
+            .post(endpoint(&target, route)?)
             .bearer_auth(&target.token)
             .json(&body);
         http::json(request, 64 * 1024).await
@@ -93,8 +139,8 @@ impl Api {
     async fn first_json(&self, route: &str, limit: usize) -> Result<Value, String> {
         let mut errors = Vec::new();
         let mut tried = HashSet::new();
-        for target in self.servers.iter() {
-            let url = match endpoint(target, &format!("discord/{route}")) {
+        for target in self.links() {
+            let url = match endpoint(&target, &format!("discord/{route}")) {
                 Ok(url) => url,
                 Err(error) => {
                     errors.push(error);
@@ -151,19 +197,18 @@ mod tests {
     async fn proxy_tries_the_same_address_only_once() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let api = Api {
-            client: reqwest::Client::builder().no_proxy().build().unwrap(),
-            servers: Arc::new([
-                ServerLink {
-                    server: format!("http://alice@{address}"),
-                    token: "first".into(),
-                },
-                ServerLink {
-                    server: format!("http://bob@{address}"),
-                    token: "second".into(),
-                },
-            ]),
-        };
+        let mut api = Api::new(&[
+            ServerLink {
+                server: format!("http://alice@{address}"),
+                token: "first".into(),
+            },
+            ServerLink {
+                server: format!("http://bob@{address}"),
+                token: "second".into(),
+            },
+        ])
+        .unwrap();
+        api.client = reqwest::Client::builder().no_proxy().build().unwrap();
 
         let request = tokio::spawn(async move { api.application_rpc("123").await });
         let (socket, _) = listener.accept().await.unwrap();
@@ -189,19 +234,18 @@ mod tests {
     #[tokio::test]
     async fn publishes_while_the_same_server_holds_an_event_poll() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let api = Api {
-            client: reqwest::Client::builder().no_proxy().build().unwrap(),
-            servers: Arc::new([
-                ServerLink {
-                    server: format!("http://alice@{}", listener.local_addr().unwrap()),
-                    token: "alice-token".into(),
-                },
-                ServerLink {
-                    server: format!("http://bob@{}", listener.local_addr().unwrap()),
-                    token: "bob-token".into(),
-                },
-            ]),
-        };
+        let mut api = Api::new(&[
+            ServerLink {
+                server: format!("http://alice@{}", listener.local_addr().unwrap()),
+                token: "alice-token".into(),
+            },
+            ServerLink {
+                server: format!("http://bob@{}", listener.local_addr().unwrap()),
+                token: "bob-token".into(),
+            },
+        ])
+        .unwrap();
+        api.client = reqwest::Client::builder().no_proxy().build().unwrap();
         let client = api.clone();
         let poll = tokio::spawn(async move {
             client

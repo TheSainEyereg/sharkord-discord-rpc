@@ -1,0 +1,427 @@
+use std::io;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures_util::{SinkExt, StreamExt};
+use reqwest::Url;
+use ring::rand::SecureRandom;
+use ring::{aead, agreement, hmac, pbkdf2, rand};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, watch, Semaphore};
+use tokio::task::JoinSet;
+use tokio::time::{interval, timeout};
+use tokio_tungstenite::tungstenite::{
+    handshake::server::{ErrorResponse, Request, Response},
+    http::StatusCode,
+    protocol::{Message, WebSocketConfig},
+};
+use tokio_tungstenite::{accept_hdr_async_with_config, WebSocketStream};
+
+use crate::{
+    api::{Api, LocalClients},
+    config::{self, ServerLink},
+    control::Control,
+};
+
+const PORTS: std::ops::RangeInclusive<u16> = 16460..=16464;
+const PAIR_SECONDS: u64 = 120;
+const PAIR_ALPHABET: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const PAIR_ITERATIONS: NonZeroU32 = NonZeroU32::new(200_000).unwrap();
+static PAIR_WORKERS: Semaphore = Semaphore::const_new(2);
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+struct Pairing {
+    code: String,
+    expires: u64,
+}
+
+fn unix_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn pairing_path() -> Result<PathBuf, String> {
+    Ok(config::private_dir()?.join("local-pairing.json"))
+}
+
+fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| io::Error::other("random source unavailable"))?;
+    Ok(bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut result = String::new();
+    for byte in bytes {
+        let _ = write!(result, "{byte:02x}");
+    }
+    result
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            if pair.len() != 2 {
+                return None;
+            }
+            u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()
+        })
+        .collect()
+}
+
+fn account_url(origin: &str, user: &str) -> Option<String> {
+    if user.is_empty() || user.len() > 20 || !user.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut url = Url::parse(origin).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.origin().ascii_serialization() != origin {
+        return None;
+    }
+    url.set_username(user).ok()?;
+    Some(url.as_str().trim_end_matches('/').to_owned())
+}
+
+pub async fn authorize_pairing(
+    control: &Control,
+    code: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let code = code.to_ascii_uppercase();
+    let valid = code.split_once('-').is_some_and(|(first, second)| {
+        first.len() == 4
+            && second.len() == 4
+            && first
+                .chars()
+                .chain(second.chars())
+                .all(|ch| PAIR_ALPHABET.contains(ch))
+    });
+    if !valid {
+        return Err("expected a pairing code in the form XXXX-XXXX".into());
+    }
+
+    let _guard = control.command_lock()?;
+    if !control.running()? {
+        control.start().await?;
+    }
+    let pairing = Pairing {
+        code,
+        expires: unix_time() + PAIR_SECONDS,
+    };
+    let path = pairing_path()?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&pairing)?)?;
+    config::restrict_file(&tmp)?;
+    std::fs::rename(tmp, path)?;
+    println!("Waiting for Sharkord to finish pairing.");
+    Ok(())
+}
+
+pub async fn listen(api: Api, added: mpsc::UnboundedSender<usize>) -> io::Result<()> {
+    let mut listener = None;
+    for port in PORTS {
+        if let Ok(bound) = TcpListener::bind(("127.0.0.1", port)).await {
+            crate::log::verbose(format!("local helper listening on 127.0.0.1:{port}"));
+            listener = Some(bound);
+            break;
+        }
+    }
+    let listener = listener.ok_or_else(|| io::Error::other("no local helper port available"))?;
+    let mut clients = JoinSet::new();
+    let path = pairing_path().map_err(io::Error::other)?;
+    let (window, _) = watch::channel(None);
+    let mut check_window = interval(Duration::from_millis(250));
+    check_window.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            result = listener.accept(), if clients.len() < 64 => {
+                let (stream, _) = result?;
+                let api = api.clone();
+                let added = added.clone();
+                let window = window.clone();
+                clients.spawn(async move {
+                    let _ = handle(stream, api, added, window).await;
+                });
+            }
+            _ = clients.join_next(), if !clients.is_empty() => {}
+            _ = check_window.tick() => {
+                if window.receiver_count() == 0 && window.borrow().is_none() {
+                    continue;
+                }
+                let latest: Option<Pairing> = std::fs::read(&path).ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .filter(|pairing: &Pairing| pairing.expires > unix_time());
+                window.send_if_modified(|current| {
+                    if *current == latest {
+                        return false;
+                    }
+                    *current = latest;
+                    true
+                });
+            }
+        }
+    }
+}
+
+type Socket = WebSocketStream<TcpStream>;
+
+async fn read_json(socket: &mut Socket) -> Option<Value> {
+    let message = timeout(Duration::from_secs(8), socket.next())
+        .await
+        .ok()??
+        .ok()?;
+    serde_json::from_str(message.to_text().ok()?).ok()
+}
+
+async fn send(socket: &mut Socket, value: Value) -> Option<()> {
+    timeout(
+        Duration::from_secs(5),
+        socket.send(Message::Text(value.to_string().into())),
+    )
+    .await
+    .ok()?
+    .ok()
+}
+
+fn tag_field<'a>(message: &'a Value, field: &str) -> Option<&'a str> {
+    message.get(field)?.as_str()
+}
+
+struct Connected {
+    count: watch::Sender<LocalClients>,
+    index: usize,
+    token: String,
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.count.send_modify(|clients| {
+            clients.count -= 1;
+            if clients.count == 0 {
+                clients.disconnected_at = Some(tokio::time::Instant::now());
+            }
+        });
+    }
+}
+
+async fn handle(
+    stream: TcpStream,
+    api: Api,
+    added: mpsc::UnboundedSender<usize>,
+    window: watch::Sender<Option<Pairing>>,
+) -> Option<()> {
+    let mut origin = String::new();
+    let mut socket = timeout(
+        Duration::from_secs(3),
+        accept_hdr_async_with_config(
+            stream,
+            |request: &Request, response: Response| {
+                let from = request
+                    .headers()
+                    .get("origin")
+                    .and_then(|value| value.to_str().ok());
+                if request.uri().path() != "/sharkord-rpc/v1"
+                    || from.is_none_or(|from| account_url(from, "1").is_none())
+                {
+                    let mut error = ErrorResponse::new(None);
+                    *error.status_mut() = StatusCode::FORBIDDEN;
+                    return Err(error);
+                }
+                origin = from.unwrap_or_default().to_owned();
+                Ok(response)
+            },
+            Some(
+                WebSocketConfig::default()
+                    .max_message_size(Some(4096))
+                    .max_frame_size(Some(4096)),
+            ),
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+
+    let nonce = random_bytes::<32>().ok()?;
+    let challenge = hex(&nonce);
+    send(&mut socket, json!({"version":1,"challenge":challenge})).await?;
+    let request = read_json(&mut socket).await?;
+    let account = tag_field(&request, "userId")?;
+    let server = account_url(&origin, account)?;
+
+    if request["type"] == "pair" {
+        let mut window = window.subscribe();
+        let pairing = tokio::select! {
+            result = timeout(Duration::from_secs(PAIR_SECONDS), window.wait_for(|current| {
+                current.as_ref().is_some_and(|pairing| pairing.expires > unix_time())
+            })) => result.ok()?.ok()?.clone()?,
+            _ = socket.next() => return None,
+        };
+        drop(window);
+        pair(&mut socket, &api, &added, server, &nonce, &request, pairing).await?;
+        return Some(());
+    }
+
+    if request["type"] != "presence" {
+        return None;
+    }
+    let proof = from_hex(tag_field(&request, "proof")?)?;
+    let origin_url = Url::parse(&origin).ok()?;
+    let links = api.links();
+    let mut registrations = Vec::new();
+    for (index, link) in links.iter().enumerate() {
+        let Ok(url) = Url::parse(&link.server) else {
+            continue;
+        };
+        if url.origin() != origin_url.origin()
+            || !(url.username().is_empty() || url.username() == account)
+        {
+            continue;
+        }
+        let key = hmac::Key::new(hmac::HMAC_SHA256, link.token.as_bytes());
+        if hmac::verify(
+            &key,
+            format!("presence:{origin}:{account}:{challenge}").as_bytes(),
+            &proof,
+        )
+        .is_ok()
+        {
+            let count = api.clients(index);
+            count.send_modify(|clients| {
+                clients.count += 1;
+                clients.disconnected_at = None;
+            });
+            registrations.push(Connected {
+                count,
+                index,
+                token: link.token.clone(),
+            });
+        }
+    }
+    if registrations.is_empty() {
+        return None;
+    }
+    send(&mut socket, json!({"type":"connected"})).await?;
+
+    // WebSocket ping/pong is handled by the browser even when its JS timers slow down.
+    let mut ping = interval(Duration::from_secs(15));
+    let mut waiting = false;
+    loop {
+        tokio::select! {
+            _ = ping.tick() => {
+                let links = api.links();
+                registrations.retain(|client| links.get(client.index).is_some_and(|link| link.token == client.token));
+                if waiting || registrations.is_empty() {
+                    break;
+                }
+                waiting = true;
+                timeout(Duration::from_secs(5), socket.send(Message::Ping(nonce.to_vec().into()))).await.ok()?.ok()?;
+            }
+            message = socket.next() => match message {
+                Some(Ok(Message::Pong(payload))) if payload.as_ref() == nonce => waiting = false,
+                Some(Ok(Message::Ping(_))) => timeout(Duration::from_secs(5), socket.flush()).await.ok()?.ok()?,
+                _ => break,
+            }
+        }
+    }
+    Some(())
+}
+
+async fn pair(
+    socket: &mut Socket,
+    api: &Api,
+    added: &mpsc::UnboundedSender<usize>,
+    server: String,
+    nonce: &[u8; 32],
+    request: &Value,
+    pairing: Pairing,
+) -> Option<()> {
+    let client_key = tag_field(request, "publicKey")?;
+    if client_key.len() != 130 {
+        return None;
+    }
+    let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, from_hex(client_key)?);
+    let path = pairing_path().ok()?;
+    let private =
+        agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rand::SystemRandom::new())
+            .ok()?;
+    let public = hex(private.compute_public_key().ok()?.as_ref());
+    let transcript = format!(
+        "sharkord-pair-v1:{server}:{client_key}:{public}:{}",
+        hex(nonce)
+    );
+    let proof_transcript = transcript.clone();
+    let code = pairing.code.clone();
+    let permit = PAIR_WORKERS.try_acquire().ok()?;
+    // Derive the session keys from both the short code and the ephemeral shared secret.
+    let (proof, credential_key) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let shared = agreement::agree_ephemeral(private, &peer, |secret| secret.to_vec()).ok()?;
+        let mut stretched = [0; 32];
+        pbkdf2::derive(
+            pbkdf2::PBKDF2_HMAC_SHA256,
+            PAIR_ITERATIONS,
+            proof_transcript.as_bytes(),
+            code.as_bytes(),
+            &mut stretched,
+        );
+        let stretched = hmac::Key::new(hmac::HMAC_SHA256, &stretched);
+        let secret = hmac::sign(&stretched, &shared);
+        let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_ref());
+        Some((
+            hex(hmac::sign(&key, b"helper").as_ref()),
+            hmac::sign(&key, b"credential"),
+        ))
+    })
+    .await
+    .ok()??;
+    send(
+        socket,
+        json!({"type":"approved","proof":proof,"publicKey":public}),
+    )
+    .await?;
+    let message = read_json(socket).await?;
+    let mut sealed = from_hex(tag_field(&message, "credential")?)?;
+    let key = aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_256_GCM, credential_key.as_ref()).ok()?,
+    );
+    let iv = aead::Nonce::try_assume_unique_for_key(&nonce[..12]).ok()?;
+    let token = key
+        .open_in_place(iv, aead::Aad::from(transcript.as_bytes()), &mut sealed)
+        .ok()?;
+    let token = std::str::from_utf8(token).ok()?;
+    if token.is_empty() || token.len() > 256 {
+        return None;
+    }
+    let link = ServerLink {
+        server,
+        token: token.to_owned(),
+    };
+    {
+        let control = Control::new().ok()?;
+        let _guard = control.command_lock().ok()?;
+        let current: Pairing = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+        if current.code != pairing.code || current.expires <= unix_time() {
+            return None;
+        }
+        std::fs::remove_file(path).ok()?;
+        let mut stored = config::load().ok()?;
+        if let Some(index) = config::local_pair_index(&stored.servers, &link) {
+            stored.servers[index] = link.clone();
+        } else {
+            stored.servers.push(link.clone());
+        }
+        config::save(&stored).ok()?;
+        let (index, fresh) = api.pair(link);
+        if fresh {
+            let _ = added.send(index);
+        }
+    }
+    send(socket, json!({"type":"paired"})).await
+}

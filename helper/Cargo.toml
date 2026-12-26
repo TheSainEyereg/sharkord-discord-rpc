@@ -13,13 +13,16 @@ name = "sharkord-rpc-helper"
 path = "src/main.rs"
 
 [dependencies]
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
 interprocess = { version = "=2.4.11", features = ["tokio"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "gzip", "system-proxy"] }
+ring = "=0.17.14"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 tokio = { version = "=1.55.0", features = ["rt", "macros", "io-util", "net", "sync", "time"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 zip = { version = "=4.2.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
