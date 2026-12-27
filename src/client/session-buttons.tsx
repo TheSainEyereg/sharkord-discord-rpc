@@ -2,6 +2,7 @@ import { createCallAction, useToast } from "@sharkord/plugin-sdk/client";
 import { Button, IconButton, Popover, PopoverContent, PopoverTrigger, Tooltip } from "@sharkord/ui";
 import { useState } from "react";
 import type { TSessionAction, TSessionNotice, TSharkord } from "../contract";
+import { tabId } from "./client-build";
 import type { PublicActivity } from "./display";
 
 const callAction = createCallAction<TSharkord>();
@@ -50,7 +51,7 @@ export function SessionButtons({ userId, activity, compact, invite }: Props) {
 		setBusy(true);
 
 		try {
-			const { status } = await callAction("enterActivity", { userId, applicationId, createdAt, action });
+			const { status } = await callAction("enterActivity", { userId, applicationId, createdAt, action, sourceId: activity.sourceId, tabId });
 
 			if (status === "queued")
 				return;
@@ -112,7 +113,7 @@ function SessionNotice({ notice }: { notice: TSessionNotice }) {
 		setBusy(true);
 
 		try {
-			const { status } = await callAction("answerActivity", { id, accept });
+			const { status } = await callAction("answerActivity", { id, accept, action, tabId });
 
 			if (status === "queued" && action === "ask")
 				toast.success("Join request accepted.");

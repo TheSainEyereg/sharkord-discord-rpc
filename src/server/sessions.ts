@@ -1,12 +1,17 @@
 import { randomBytes } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import type { TActivity, TPrivatePush, TSessionNotice, TSessionRequest, TSessionResult } from "../contract";
+import { GAME_DELIVERY_MS, gameEvents as events } from "../contract";
+import type { TGameCommand, TGameDelivery, TActivity, TPrivatePush, TSessionNotice, TSessionRequest, TSessionResult } from "../contract";
 import { sessionActions, withoutSecrets } from "../activity";
+import { publishingSource, sourceConnected, sourceForTab } from "./client-presence";
 import { sendJson } from "./http";
 
 type Entry = {
 	notice: TSessionNotice;
 	host: number;
+	hostSource?: string;
+	// Unclaimed invitations can go to the first subscribed game. Null pins a legacy helper.
+	guestSource?: string | null;
 	guest: number;
 	recipient: number;
 	partyId?: string;
@@ -14,6 +19,7 @@ type Entry = {
 	approved?: boolean;
 	delivered?: boolean;
 	receipt?: string;
+	delivery?: { route: "direct" | "client"; until: number };
 };
 
 type Poll = {
@@ -49,17 +55,88 @@ function activityFor(entry: Entry, find: Find) {
 	// SET_ACTIVITY refreshes created_at even when only the score changes.
 	return find(entry.host)?.find((activity) =>
 		activity.application_id === applicationId
+		&& activity.sourceId === entry.hostSource
 		&& activity.party?.id === entry.partyId
 		&& activity.secrets?.[key] === entry.sessionKey
 		&& sessionActions(activity).includes(required));
 }
 
-const events = {
-	join: "ACTIVITY_JOIN",
-	spectate: "ACTIVITY_SPECTATE",
-	ask: "ACTIVITY_JOIN_REQUEST",
-	invite: "ACTIVITY_INVITE"
-};
+function commandFor(entry: Entry, find: Find, route: "direct" | "client"): TGameCommand | undefined {
+	const activity = activityFor(entry, find);
+
+	if (!activity)
+		return;
+
+	const { applicationId, action, id, from } = entry.notice;
+	const user = { id: String(action === "ask" ? entry.guest : entry.host), username: from, discriminator: "0", avatar: null };
+	let data;
+
+	if (action === "ask")
+		data = { user };
+	else if (action === "invite")
+		data = { user, type: 1, activity: withoutSecrets(activity), channel_id: "0", message_id: id };
+	else
+		data = { secret: activity.secrets?.[action] };
+
+	// Keep the receipt across retries. An accepted invite becomes a separate join command.
+	entry.receipt ??= randomBytes(16).toString("hex");
+	entry.delivery = { route, until: Date.now() + GAME_DELIVERY_MS };
+
+	return { applicationId, event: events[action], data, id, receipt: entry.receipt };
+}
+
+function acknowledge(entry: Entry, push: Push) {
+	entry.delivered = true;
+	entry.receipt = undefined;
+	entry.delivery = undefined;
+
+	if (entry.notice.action === "join" || entry.notice.action === "spectate") {
+		entries.delete(entry.notice.id);
+		notify(entry.recipient, push);
+		push(entry.recipient, { message: `Sent to ${entry.notice.game}.` });
+	}
+}
+
+function addressedTo(entry: Entry, source: string | null) {
+	if (entry.recipient === entry.host)
+		return (entry.hostSource ?? null) === source;
+
+	return entry.guestSource === undefined || entry.guestSource === source;
+}
+
+export function gameEvent(userId: number, payload: unknown, find: Find, push: Push): TGameDelivery {
+	const { id, action, applicationId, ack, connectionId } = (payload ?? {}) as Partial<TSessionNotice> & { ack?: string; connectionId?: string };
+	const entry = id && entries.get(id);
+
+	if (!entry || entry.recipient !== userId || entry.delivered || entry.notice.expires <= Date.now()
+		|| entry.notice.applicationId !== applicationId || entry.notice.action !== action)
+		return {};
+
+	const source = connectionId === undefined ? null : publishingSource(userId, connectionId);
+
+	if (source === undefined || !addressedTo(entry, source))
+		return {};
+
+	if (ack !== undefined) {
+		if (typeof ack === "string" && ack === entry.receipt)
+			acknowledge(entry, push);
+
+		return {};
+	}
+
+	// Several tabs can receive the same notice. Only one should forward the command.
+	const retryAfter = (entry.delivery?.until ?? 0) - Date.now();
+
+	if (retryAfter > 0)
+		return { retryAfter };
+
+	const command = commandFor(entry, find, "client");
+
+	if (command && entry.recipient === entry.guest)
+		entry.guestSource = source;
+
+	return command ? { command } : {};
+}
 
 function deliver(userId: number, find: Find) {
 	const poll = polls.get(userId);
@@ -68,36 +145,29 @@ function deliver(userId: number, find: Find) {
 		return;
 
 	for (const entry of entries.values()) {
-		const { notice, recipient, delivered, host, guest } = entry;
+		const { notice, recipient, delivered } = entry;
 
-		if (recipient !== userId || delivered || notice.expires <= Date.now())
+		if (!addressedTo(entry, null) || recipient !== userId || delivered || notice.expires <= Date.now())
 			continue;
 
-		const { applicationId, action, id, from } = notice;
-		const event = events[action];
+		const { applicationId, action } = notice;
 
 		if (!poll.subscriptions.some((sub) =>
-			sub?.applicationId === applicationId && sub.event === event))
+			sub?.applicationId === applicationId && sub.event === events[action]))
 			continue;
 
-		const activity = activityFor(entry, find);
-
-		if (!activity)
+		if (entry.delivery?.route === "client" && entry.delivery.until > Date.now())
 			continue;
 
-		const user = { id: String(action === "ask" ? guest : host), username: from, discriminator: "0", avatar: null };
-		let data;
+		const command = commandFor(entry, find, "direct");
 
-		if (action === "ask")
-			data = { user };
-		else if (action === "invite")
-			data = { user, type: 1, activity: withoutSecrets(activity), channel_id: "0", message_id: id };
-		else
-			data = { secret: activity.secrets?.[action] };
+		if (!command)
+			continue;
 
-		// A completed HTTP write alone cannot tell us whether the IPC write succeeded.
-		entry.receipt ??= randomBytes(16).toString("hex");
-		poll.finish({ applicationId, event, data, id, receipt: entry.receipt });
+		if (entry.recipient === entry.guest)
+			entry.guestSource = null;
+
+		poll.finish(command);
 
 		return;
 	}
@@ -111,19 +181,11 @@ export function pollEvents(userId: number, subscriptions: unknown, res: ServerRe
 	}
 
 	if (typeof ack === "string")
-		for (const [id, entry] of entries) {
-			if (entry.recipient !== userId || entry.receipt !== ack)
+		for (const entry of entries.values()) {
+			if (!addressedTo(entry, null) || entry.recipient !== userId || entry.receipt !== ack)
 				continue;
 
-			entry.delivered = true;
-			entry.receipt = undefined;
-
-			if (entry.notice.action === "join" || entry.notice.action === "spectate") {
-				entries.delete(id);
-				notify(userId, push);
-				push(userId, { message: `Sent to ${entry.notice.game}.` });
-			}
-
+			acknowledge(entry, push);
 			break;
 		}
 
@@ -191,7 +253,7 @@ function add(entry: Entry, find: Find, push: Push): TSessionResult {
 }
 
 export function enterActivity(caller: number, name: string, payload: unknown, find: Find, push: Push): TSessionResult {
-	const { userId, applicationId, action, createdAt } = (payload ?? {}) as TSessionRequest;
+	const { userId, applicationId, action, createdAt, sourceId, tabId } = (payload ?? {}) as TSessionRequest;
 
 	if (caller === userId || !Number.isSafeInteger(userId) || typeof action !== "string" || !Object.hasOwn(events, action))
 		return { status: "unavailable" };
@@ -199,8 +261,11 @@ export function enterActivity(caller: number, name: string, payload: unknown, fi
 	const host = action === "invite" ? caller : userId;
 	const guest = action === "invite" ? userId : caller;
 
-	const activity = find(host)?.find((item) =>
+	const matches = find(host)?.filter((item) =>
 		item.application_id === applicationId && item.created_at === createdAt);
+
+	const activity = matches?.find((item) =>
+		item.sourceId === sourceId) ?? (sourceId === undefined && matches?.length === 1 ? matches[0] : undefined);
 
 	const sessionKey = activity?.secrets?.[action === "spectate" ? "spectate" : "join"];
 
@@ -214,20 +279,29 @@ export function enterActivity(caller: number, name: string, payload: unknown, fi
 	const recipient = action === "ask" ? host : guest;
 	const notice = { id, action, applicationId, game: activity.name, from: name, expires: Date.now() + SESSION_MS };
 
-	return add({ recipient, host, guest, partyId: activity.party?.id, sessionKey, notice }, find, push);
+	const guestSource = action === "invite" ? undefined : sourceForTab(caller, tabId);
+
+	return add({ recipient, host, guest, hostSource: activity.sourceId, guestSource, partyId: activity.party?.id, sessionKey, notice }, find, push);
 }
 
 export function answerActivity(userId: number, payload: unknown, find: Find, push: Push, app?: string): TSessionResult {
-	const { id, accept } = (payload ?? {}) as { id: string; accept: boolean };
+	const { id, accept, action, tabId, connectionId } = (payload ?? {}) as { id: string; accept: boolean; action?: string; tabId?: string; connectionId?: string };
 	const entry = entries.get(id);
 
 	if (!entry || entry.recipient !== userId || typeof accept !== "boolean" || (app !== undefined && app !== entry.notice.applicationId))
 		return { status: "unavailable" };
 
+	if (app !== undefined) {
+		const source = connectionId === undefined ? null : publishingSource(userId, connectionId);
+
+		if (source === undefined || !addressedTo(entry, source))
+			return { status: "unavailable" };
+	}
+
 	const { host, guest, notice } = entry;
 	const offer = notice.action === "ask" || notice.action === "invite";
 
-	if (accept && !offer)
+	if ((action !== undefined && action !== notice.action) || ((accept || app !== undefined) && !offer))
 		return { status: "unavailable" };
 
 	if (notice.expires <= Date.now() || !activityFor(entry, find)) {
@@ -255,7 +329,8 @@ export function answerActivity(userId: number, payload: unknown, find: Find, pus
 	entries.delete(id);
 
 	const next = { ...notice, action: "join" as const, expires: Date.now() + SESSION_MS };
-	const result = add({ ...entry, notice: next, approved: true, delivered: false, receipt: undefined, recipient: guest }, find, push);
+	const guestSource = userId === guest ? sourceForTab(userId, tabId) ?? entry.guestSource : entry.guestSource;
+	const result = add({ ...entry, guestSource, notice: next, approved: true, delivered: false, receipt: undefined, delivery: undefined, recipient: guest }, find, push);
 
 	if (result.status === "queued") {
 		if (userId !== guest)
@@ -270,7 +345,7 @@ export function answerActivity(userId: number, payload: unknown, find: Find, pus
 
 export function expireSessions(find: Find, push: Push) {
 	for (const [id, entry] of entries)
-		if (entry.notice.expires <= Date.now() || !activityFor(entry, find)) {
+		if (entry.notice.expires <= Date.now() || !activityFor(entry, find) || (entry.guestSource && !sourceConnected(entry.guest, entry.guestSource))) {
 			entries.delete(id);
 			notify(entry.recipient, push);
 

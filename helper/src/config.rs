@@ -37,6 +37,7 @@ pub enum Command {
     Version,
     List,
     Remove(String),
+    PairingCode(String),
     DownloadBridge {
         force: bool,
     },
@@ -56,6 +57,7 @@ Usage:
   sharkord-rpc-helper --server <URL> --token <TOKEN> [OPTIONS]
   sharkord-rpc-helper <ACTION>
   sharkord-rpc-helper --download-bridge [--force]
+  sharkord-rpc-helper --pairing-code <CODE>
 
 With no arguments, run in the foreground using all saved servers.
 With no saved servers, run as a Discord RPC relay.
@@ -64,9 +66,12 @@ Start the helper before launching a game.
 Server options:
       --server <URL>          Save a server and run. Requires --token.
       --token <TOKEN>         Pairing token from Sharkord. Requires --server.
+                              Use https://user@chat.example.com to save
+                              separate accounts on the same server.
 
 Server actions:
       --list                  List saved server URLs.
+      --pairing-code <CODE>   Pair using the command copied from Sharkord.
       --remove <URL>          Unlink a server.
 
 Process actions:
@@ -97,6 +102,8 @@ Environment:
   Set SHARKORD_RPC_SERVER and SHARKORD_RPC_TOKEN together instead of passing
   --server and --token. Explicit options take precedence. Both methods save
   the server and token for future runs.
+  Set SHARKORD_RPC_ALLOW_OFFLINE=1 to publish without a local Sharkord
+  connection when the browser cannot reach the helper.
 
 Examples:
   sharkord-rpc-helper --server https://chat.example.com --token YOUR_TOKEN
@@ -126,6 +133,25 @@ pub fn upsert(servers: &mut Vec<ServerLink>, link: ServerLink) {
     }
 
     servers.push(link);
+}
+
+pub fn local_pair_index(servers: &[ServerLink], link: &ServerLink) -> Option<usize> {
+    if let Some(index) = servers.iter().position(|old| old.server == link.server) {
+        return Some(index);
+    }
+
+    let target = reqwest::Url::parse(&link.server).ok()?;
+    servers.iter().position(|old| {
+        old.token == link.token
+            && reqwest::Url::parse(&old.server).is_ok_and(|url| {
+                url.username().is_empty()
+                    && url.password().is_none()
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.origin() == target.origin()
+            })
+    })
 }
 
 pub fn remove(servers: &mut Vec<ServerLink>, server: &str) -> Result<(), String> {
@@ -158,6 +184,13 @@ fn parse(args: Vec<String>, env: Result<Option<ServerLink>, String>) -> Result<C
             "-V" | "--version" => return Ok(Command::Version),
             _ => {}
         }
+    }
+
+    if args.first().is_some_and(|flag| flag == "--pairing-code") {
+        if let [_, code] = args.as_slice() {
+            return Ok(Command::PairingCode(code.to_owned()));
+        }
+        return Err("use --pairing-code <CODE>".into());
     }
 
     let standalone = args.len() == 1;
@@ -431,7 +464,7 @@ fn restrict_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn restrict_file(path: &Path) -> Result<(), String> {
+pub(crate) fn restrict_file(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -600,6 +633,29 @@ mod tests {
 
         assert_eq!(servers.len(), 2);
         assert_eq!(servers[0].token, "new");
+    }
+
+    #[test]
+    fn account_labels_keep_links_to_the_same_server_separate() {
+        let mut servers = Vec::new();
+        for address in [
+            "https://chat.example",
+            "https://alice@chat.example",
+            "https://bob@chat.example",
+        ] {
+            upsert(&mut servers, link(address.into(), "first".into()).unwrap());
+        }
+        let alice = "https://alice@chat.example";
+        upsert(
+            &mut servers,
+            link(format!("{alice}/"), "replacement".into()).unwrap(),
+        );
+        assert_eq!(servers.len(), 3);
+        assert_eq!(servers[1].token, "replacement");
+        remove(&mut servers, alice).unwrap();
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0].server, "https://chat.example");
+        assert_eq!(servers[1].server, "https://bob@chat.example");
     }
 
     #[test]

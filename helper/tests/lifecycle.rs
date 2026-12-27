@@ -21,6 +21,7 @@ impl Profile {
             .env("XDG_CONFIG_HOME", &self.0)
             .env("XDG_RUNTIME_DIR", &self.0)
             .env_remove("SHARKORD_RPC_SERVER")
+            .env_remove("SHARKORD_RPC_ALLOW_OFFLINE")
             .env_remove("SHARKORD_RPC_TOKEN");
         cmd
     }
@@ -88,6 +89,36 @@ fn one_instance_restarts_only_for_changed_servers() {
     assert!(relay.contains("Servers: 0"));
     assert!(relay.contains("discord-ipc-0"));
     assert!(profile.run(&["--restart"]).contains("Servers: 0"));
+}
+
+#[test]
+fn pairing_command_starts_an_unlinked_helper_without_printing_the_code() {
+    let profile = Profile::new("pairing");
+    #[cfg(target_os = "macos")]
+    let config = profile
+        .0
+        .join("Library/Application Support/sharkord-rpc-helper");
+    #[cfg(not(target_os = "macos"))]
+    let config = profile.0.join("sharkord-rpc-helper");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("detectable.json"),
+        r#"{"fetched_at":3999999999,"apps":[],"exclusions":{"executables":[],"patterns":[]}}"#,
+    )
+    .unwrap();
+    let authorize = |code: &str| {
+        let output = profile.run(&["--pairing-code", code]);
+        assert!(output.contains("Waiting for Sharkord to finish pairing"));
+        assert!(!output.contains(code));
+        let pairing = fs::read_to_string(config.join("local-pairing.json")).unwrap();
+        assert!(pairing.contains(code));
+    };
+
+    authorize("ABCD-2345");
+    let status = profile.run(&["--status"]);
+    assert!(status.contains("Servers: 0"));
+    authorize("JKLM-6789");
+    assert_eq!(status, profile.run(&["--status"]));
 }
 
 #[test]

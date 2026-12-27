@@ -33,19 +33,23 @@ declare const useToast: () => {
 };
 
 declare const actions: {
+	openUserProfile(userId: number): void;
 	fetchPluginRoute(pluginId: string, path: string, init?: RequestInit): Promise<Response>;
 };
 
 declare const usePush: <C extends { push: unknown }>(handler: (data: C["push"]) => void) => void;
 
+type AvatarFile = { name: string; _accessToken?: string; _accessTokenExpiresAt?: number };
+
 declare const useStoreSelector: <T>(selector: (state: {
 	ownUserId: number | undefined;
-	users: { id: number; status?: "online" | "idle" | "offline" }[];
+	users: { id: number; name: string; avatar: AvatarFile | null; status?: "online" | "idle" | "offline" }[];
 }) => T) => T;
 
-declare const useClientEvent: (event: "connection:restored", handler: () => void) => void;
+declare const useClientEvent: (event: "connection:lost" | "connection:restored", handler: () => void) => void;
 
 export {
+	type AvatarFile,
 	actions,
 	useClientEvent,
 	usePush,
