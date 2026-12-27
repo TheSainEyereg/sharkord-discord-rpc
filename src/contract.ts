@@ -54,6 +54,8 @@ type TPrivatePush = { helperConnected: boolean } | { sessions: TSessionNotice[] 
 type TSessionResult = { status: "queued" | "sent" | "unavailable" | "offline" | "busy" | "declined" };
 
 type TSessionRequest = {
+	sourceId?: string;
+	tabId?: string;
 	userId: number;
 	applicationId: string;
 	createdAt: number;
@@ -162,11 +164,11 @@ type TSharkord = {
 			response: TSessionResult;
 		};
 		gameEvent: {
-			payload: Pick<TSessionNotice, "id" | "applicationId" | "action"> & { ack?: string };
+			payload: Pick<TSessionNotice, "id" | "applicationId" | "action"> & { ack?: string; connectionId?: string };
 			response: TGameDelivery;
 		};
 		answerActivity: {
-			payload: { id: string; accept: boolean; applicationId?: string; action?: TSessionAction };
+			payload: { connectionId?: string; tabId?: string; id: string; accept: boolean; applicationId?: string; action?: TSessionAction };
 			response: TSessionResult;
 		};
 		linkHelper: { payload: Record<string, never>; response: { token: string } };

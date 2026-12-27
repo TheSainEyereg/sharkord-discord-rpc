@@ -376,8 +376,8 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 
 			const events = local.gameEvents && socket.readyState === WebSocket.OPEN
 				? createGameRelay(socket, (request) =>
-					callAction("gameEvent", request), (answer) =>
-					callAction("answerActivity", answer))
+					callAction("gameEvent", { ...request, connectionId: presence?.connectionId }), (answer) =>
+					callAction("answerActivity", { ...answer, connectionId: presence?.connectionId }))
 				: undefined;
 
 			setRelay(events);

@@ -200,3 +200,28 @@ export function clearTabs(userId?: number) {
 	else
 		accounts.delete(userId);
 }
+
+export function sourceForTab(userId: number, tabId?: string) {
+	if (validId(tabId))
+		for (const source of accounts.get(userId)?.values() ?? []) {
+			const tab = source.tabs.get(tabId);
+
+			if (tab && Date.now() - tab.seenAt < TIMEOUT)
+				return source.id;
+		}
+}
+
+export function publishingSource(userId: number, connectionId: string) {
+	const link = lookup(userId, connectionId);
+
+	if (link && link.source.publisher === connectionId && link.source.expires > Date.now())
+		return link.source.id;
+}
+
+export function sourceConnected(userId: number, sourceId: string) {
+	for (const source of accounts.get(userId)?.values() ?? [])
+		if (source.id === sourceId)
+			return true;
+
+	return false;
+}

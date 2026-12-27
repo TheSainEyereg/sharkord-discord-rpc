@@ -270,6 +270,24 @@ mod tests {
             .unwrap();
     }
 
+    #[tokio::test]
+    async fn legacy_event_routes_pause_while_a_publisher_is_connected() {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let api = api();
+            let live = Arc::new(Mutex::new(Live::default()));
+            let mut legacy = connect_tab(live.clone(), api.clone(), false).await;
+            assert_eq!(receive(&mut legacy).await["type"], "subscriptions");
+            let mut publisher = connect_tab(live.clone(), api, true).await;
+            assert_eq!(receive(&mut legacy).await["subscriptions"], json!([]));
+            assert!(lock(&live).events.routes[&0].is_empty());
+            publisher.close(None).await.unwrap();
+            assert_eq!(receive(&mut legacy).await["type"], "subscriptions");
+            assert_eq!(lock(&live).events.routes[&0].len(), 1);
+        })
+        .await
+        .unwrap();
+    }
+
     async fn handoff() {
         let api = api();
         let live = Arc::new(Mutex::new(Live::default()));

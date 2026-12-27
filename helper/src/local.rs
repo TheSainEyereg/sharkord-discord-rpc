@@ -379,6 +379,8 @@ async fn handle(
         publisher = Some(Publisher::new(tab, link.count.clone(), live.clone()));
     }
 
+    let mut roles = link.count.subscribe();
+    let mut legacy_events = false;
     // WebSocket ping/pong is handled by the browser even when its JS timers slow down.
     let mut ping = interval(Duration::from_secs(15));
     let mut waiting = false;
@@ -392,6 +394,15 @@ async fn handle(
                 }
                 waiting = true;
                 timeout(Duration::from_secs(5), socket.send(Message::Ping(nonce.to_vec().into()))).await.ok()?.ok()?;
+            }
+            _ = roles.changed(), if legacy_events => {
+                let link = registrations.first()?;
+                let active = roles.borrow_and_update().relays == 0;
+                if active && relay.is_none() {
+                    relay = Some(Relay::new(link.index, live.clone()));
+                } else if !active && relay.take().is_some() {
+                    send(&mut socket, json!({"type":"subscriptions","subscriptions":[]})).await?;
+                }
             }
             snapshot = async { publisher.as_mut()?.next().await }, if publisher.is_some() => {
                 send(&mut socket, snapshot?).await?;
@@ -413,7 +424,11 @@ async fn handle(
                                 relay = Some(Relay::new(link.index, live.clone()));
                             }
                         }
-                        "events" if publisher.is_none() && relay.is_none() => relay = Some(Relay::new(link.index, live.clone())),
+                        "events" if publisher.is_none() && !legacy_events => {
+                            legacy_events = true;
+                            roles.mark_changed();
+                        }
+                        "command" | "answerResult" if legacy_events && relay.is_none() => continue,
                         "command" => {
                             let ack = relay.as_ref()?.deliver(&message["command"]).await?;
                             send(&mut socket, ack).await?;

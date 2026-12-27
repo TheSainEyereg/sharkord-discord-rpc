@@ -806,6 +806,17 @@ mod tests {
 
         set_tabs(2);
         assert_eq!(received.recv().await.unwrap(), std::slice::from_ref(&game));
+        tabs.send_replace(LocalClients {
+            count: 2,
+            relays: 1,
+            publisher: Some(1),
+            ..LocalClients::default()
+        });
+        tokio::task::yield_now().await;
+        lock(&live).changed();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(received.try_recv().is_err());
+
         set_tabs(1);
         assert_eq!(received.recv().await.unwrap(), [game]);
 
