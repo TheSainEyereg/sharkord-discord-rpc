@@ -3,6 +3,7 @@ type LocalMessage = {
 	challenge?: string;
 	type?: string;
 	helperVersion?: string;
+	helperId?: string;
 	eventProof?: string;
 	proof?: string;
 	publicKey?: string;
@@ -44,7 +45,7 @@ export function receive(socket: WebSocket, signal: AbortSignal, wait = 1200) {
 	});
 }
 
-export type LocalSocket = { socket: WebSocket; challenge: string; port: number; gameEvents?: boolean };
+export type LocalSocket = { socket: WebSocket; challenge: string; port: number; gameEvents?: boolean; helperId?: string; helperVersion?: string };
 
 // Chromium may delay the handshake by up to five seconds after failed connections.
 export async function openHelper(port: number, signal: AbortSignal, wait = 6500): Promise<LocalSocket | undefined> {

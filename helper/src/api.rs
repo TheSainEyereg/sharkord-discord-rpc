@@ -30,11 +30,14 @@ fn endpoint(link: &ServerLink, route: &str) -> Result<Url, String> {
 #[derive(Clone, Copy, Default)]
 pub struct LocalClients {
     pub count: usize,
+    pub relays: usize,
+    pub publisher: Option<u64>,
     pub disconnected_at: Option<tokio::time::Instant>,
 }
 
 #[derive(Clone)]
 pub struct Api {
+    pub helper_id: Arc<String>,
     pub client: reqwest::Client,
     servers: Arc<Mutex<Vec<ServerLink>>>,
     clients: Arc<Mutex<Vec<watch::Sender<LocalClients>>>>,
@@ -42,10 +45,11 @@ pub struct Api {
 }
 
 impl Api {
-    pub fn new(servers: &[ServerLink]) -> reqwest::Result<Self> {
+    pub fn new(servers: &[ServerLink]) -> Result<Self, Box<dyn std::error::Error>> {
         let offline = std::env::var("SHARKORD_RPC_ALLOW_OFFLINE").is_ok_and(|value| value == "1");
         Ok(Self {
             offline,
+            helper_id: Arc::new(crate::local::helper_id()?),
             client: http::client()?,
             servers: Arc::new(Mutex::new(servers.to_vec())),
             clients: Arc::new(Mutex::new(
@@ -54,7 +58,7 @@ impl Api {
                     .map(|_| {
                         watch::Sender::new(LocalClients {
                             count: usize::from(offline),
-                            disconnected_at: None,
+                            ..LocalClients::default()
                         })
                     })
                     .collect(),
@@ -84,7 +88,7 @@ impl Api {
         links.push(link);
         lock(&self.clients).push(watch::Sender::new(LocalClients {
             count: usize::from(self.offline),
-            disconnected_at: None,
+            ..LocalClients::default()
         }));
         (index, true)
     }
@@ -93,6 +97,7 @@ impl Api {
         let target = lock(&self.servers)[server].clone();
         self.client
             .post(endpoint(&target, "activity")?)
+            .header("X-RPC-Helper-Id", self.helper_id.as_str())
             .timeout(Duration::from_secs(10))
             .bearer_auth(&target.token)
             .json(&json!({ "activities": activities }))

@@ -209,14 +209,26 @@ mod tests {
             .collect()
     }
 
-    async fn connect(live: Arc<Mutex<Live>>) -> WebSocketStream<TcpStream> {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let api = Api::new(&[ServerLink {
+    fn api() -> Api {
+        Api::new(&[ServerLink {
             server: "https://7@example.test".into(),
             token: "test-token".into(),
         }])
-        .unwrap();
+        .unwrap()
+    }
+
+    async fn connect(live: Arc<Mutex<Live>>) -> WebSocketStream<TcpStream> {
+        connect_tab(live, api(), false).await
+    }
+
+    async fn connect_tab(
+        live: Arc<Mutex<Live>>,
+        api: Api,
+        relay: bool,
+    ) -> WebSocketStream<TcpStream> {
+        let id = api.helper_id.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let stream = listener.accept().await.unwrap().0;
             crate::local::test_socket(stream, api, live).await;
@@ -236,16 +248,17 @@ mod tests {
         let proof = sign(&format!("presence:https://example.test:7:{challenge}"));
         send(
             &mut socket,
-            json!({"type":"presence","userId":"7","eventNonce":nonce,"proof":proof}),
+            json!({"type":"presence","userId":"7","eventNonce":nonce,"proof":proof,"relayPresence":relay}),
         )
         .await;
         let connected = receive(&mut socket).await;
-        assert_eq!(
-            connected["eventProof"],
-            sign(&format!(
-                "events:https://example.test:7:{challenge}:{nonce}"
-            ))
-        );
+        let mut response = format!("events:https://example.test:7:{challenge}:{nonce}");
+        if relay {
+            assert_eq!(connected["helperId"], id.as_str());
+            response.push(':');
+            response.push_str(&id);
+        }
+        assert_eq!(connected["eventProof"], sign(&response));
         send(&mut socket, json!({"type":"events"})).await;
         socket
     }

@@ -1,3 +1,5 @@
+import { clientBuild, tabId } from "./client-build";
+import { startPresenceRelay } from "./presence-relay";
 import { useEffect, useState } from "react";
 import { discover, openHelper, receive, validCode, type LocalSocket } from "./helper-socket";
 import { watchHelperAccess, type HelperAccess } from "./helper-permission";
@@ -262,6 +264,8 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 		const { signal } = controller;
 		const credential = token;
 
+		let presence: ReturnType<typeof startPresenceRelay> | undefined;
+
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let socket: WebSocket | undefined;
 		let delay = 250;
@@ -280,15 +284,21 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 			attempt.throwIfAborted();
 
 			const eventNonce = hex(crypto.getRandomValues(new Uint8Array(32)));
-			const reply = await exchange(local.socket, { type: "presence", userId: String(userId), proof, eventNonce }, attempt);
+			const reply = await exchange(local.socket, { type: "presence", userId: String(userId), proof, eventNonce, relayPresence: !!tabId }, attempt);
 
 			// Older helpers only authenticate the browser and keep using their direct event route.
 			if (reply.type !== "connected" || reply.eventProof === undefined)
 				return reply.type === "connected";
 
-			const response = bytes(`events:${window.location.origin}:${userId}:${local.challenge}:${eventNonce}`);
+			const suffix = reply.helperId ? `:${reply.helperId}` : "";
+			const response = bytes(`events:${window.location.origin}:${userId}:${local.challenge}:${eventNonce}${suffix}`);
 
 			local.gameEvents = validCode(reply.eventProof) && await crypto.subtle.verify("HMAC", key, fromHex(reply.eventProof), response);
+
+			if (local.gameEvents && reply.helperId) {
+				local.helperId = reply.helperId;
+				local.helperVersion = reply.helperVersion;
+			}
 
 			return local.gameEvents;
 		}
@@ -324,7 +334,33 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 				return;
 			}
 
-			delay = 250;
+			const failed = new AbortController();
+			const lifetime = AbortSignal.any([signal, failed.signal]);
+			const { helperId, helperVersion } = local;
+
+			if (helperId && helperVersion && tabId)
+				presence = startPresenceRelay(socket, {
+					open: async () => {
+						const pairingId = hex(await crypto.subtle.digest("SHA-256", bytes(credential)));
+						const link = await callAction("openHelper", { tabId, helperId, helperVersion, clientBuild, pairingId });
+
+						if (!link.connectionId) {
+							signal.throwIfAborted();
+							controller.abort();
+							setHelperReachable(false);
+							setRelay(undefined);
+
+							throw new Error("Helper pairing revoked");
+						}
+
+						return { connectionId: link.connectionId };
+					},
+					sync: (snapshot) =>
+						callAction("syncHelper", snapshot),
+					close: (connectionId) =>
+						callAction("closeHelper", { connectionId })
+				}, () =>
+					failed.abort());
 
 			const events = local.gameEvents && socket.readyState === WebSocket.OPEN
 				? createGameRelay(socket, (request) =>
@@ -333,12 +369,22 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 				: undefined;
 
 			setRelay(events);
-			await waitForClose(socket, signal);
+			await waitForClose(socket, lifetime);
 			events?.stop();
+			presence?.stop();
+			presence = undefined;
+			socket.close();
 
 			if (!signal.aborted) {
 				setRelay(undefined);
-				void connect();
+
+				if (failed.signal.aborted) {
+					timer = setTimeout(connect, delay);
+					delay = Math.min(delay * 2, 2000);
+				} else {
+					delay = 250;
+					void connect();
+				}
 			}
 		}
 

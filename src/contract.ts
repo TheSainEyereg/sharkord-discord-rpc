@@ -73,6 +73,7 @@ type TActivityButton = {
 
 /** Gateway-shaped activity. Timestamps are Unix milliseconds. */
 type TActivity = {
+	sourceId?: string;
 	name: string;
 	type: number;
 	created_at: number;
@@ -119,7 +120,24 @@ type TPublicPush = TPresencePush | { cdnEnabled: boolean };
 
 type TPluginBuild = { version: string; revision?: string };
 
+type TClientLink = {
+	helperId: string;
+	tabId: string;
+	helperVersion: string;
+	clientBuild: TPluginBuild;
+};
+
+type TClientSnapshot = {
+	connectionId: string;
+	sequence: number;
+	activities?: TActivity[];
+};
+
 type THelperConnection = {
+	helperId?: string;
+	tabId?: string;
+	publishing?: boolean;
+	activityCount?: number;
 	route: "direct" | "client";
 	userId: number;
 	helperVersion?: string;
@@ -136,6 +154,9 @@ type THelperConnections = {
 
 type TSharkord = {
 	actions: {
+		openHelper: { payload: TClientLink & { pairingId: string }; response: { connectionId: string | null } };
+		syncHelper: { payload: TClientSnapshot; response: { accepted: boolean } };
+		closeHelper: { payload: { connectionId: string }; response: void };
 		enterActivity: {
 			payload: TSessionRequest;
 			response: TSessionResult;
@@ -162,6 +183,8 @@ type TSharkord = {
 export { gameEvents };
 
 export type {
+	TClientLink,
+	TClientSnapshot,
 	TGameCommand,
 	TGameDelivery,
 	TActivity,
