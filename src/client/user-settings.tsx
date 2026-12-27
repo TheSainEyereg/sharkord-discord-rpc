@@ -3,7 +3,8 @@ import { createCallAction, useStoreSelector, useToast, useUserData } from "@shar
 import { useEffect, useRef, useState } from "react";
 import type { TSharkord } from "../contract";
 import { githubUrl } from "../releases";
-import { createLocalPairingCode, pairLocalHelper } from "./local-helper";
+import { HelperAccessNotice } from "./helper-access";
+import { createLocalPairingCode, pairLocalHelper, useHelperAccess } from "./local-helper";
 import { useHelperDownloadUrl } from "./releases";
 
 const callAction = createCallAction<TSharkord>();
@@ -36,11 +37,12 @@ const UserSettings = () => {
 	const [manual, setManual] = useState(false);
 	const [pairing, setPairing] = useState(false);
 	const [pairingStatus, setPairingStatus] = useState("");
+	const permission = useHelperAccess();
 	const pairingRequestRef = useRef<AbortController | null>(null);
 
 	useEffect(() =>
 		() =>
-			pairingRequestRef.current?.abort(), [userId]);
+			pairingRequestRef.current?.abort(), [userId, permission.access]);
 
 	const linked = Boolean(data.helperToken) || Boolean(token);
 	const shown = token || data.helperToken || "";
@@ -51,7 +53,7 @@ const UserSettings = () => {
 
 	const manualCommand = server && shown ? `${helperExecutable()} --server ${window.location.origin} --token ${shown}` : "";
 	const command = manual ? manualCommand : pairingCommand;
-	const canPair = Boolean(globalThis.crypto?.subtle);
+	const canPair = Boolean(globalThis.crypto?.subtle) && permission.access === "granted";
 
 	const getToken = async () => {
 		if (shown)
@@ -149,6 +151,7 @@ const UserSettings = () => {
 			</Button>
 			<Card className="mt-2 gap-0 p-4 shadow-none">
 				<Group label="Pair RPC helper" description="Run the helper on the computer where you play.">
+					{!manual && permission.access !== "granted" && <HelperAccessNotice {...permission} />}
 					{canPair && !manual && (
 						<Button
 							disabled={!server || busy || loading || pairing}

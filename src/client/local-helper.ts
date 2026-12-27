@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { watchHelperAccess, type HelperAccess } from "./helper-permission";
 import { useClientEvent } from "@sharkord/plugin-sdk/client";
 
 const ports = [16460, 16461, 16462, 16463, 16464];
@@ -51,7 +52,7 @@ function receive(socket: WebSocket, signal: AbortSignal, wait = 1200) {
 
 type LocalSocket = { socket: WebSocket; challenge: string; port: number };
 
-async function openHelper(port: number, signal: AbortSignal): Promise<LocalSocket | undefined> {
+async function openHelper(port: number, signal: AbortSignal, wait?: number): Promise<LocalSocket | undefined> {
 	signal.throwIfAborted();
 
 	let socket: WebSocket | undefined;
@@ -59,7 +60,7 @@ async function openHelper(port: number, signal: AbortSignal): Promise<LocalSocke
 	try {
 		socket = new WebSocket(`ws://127.0.0.1:${port}/sharkord-rpc/v1`);
 
-		const hello = await receive(socket, signal);
+		const hello = await receive(socket, signal, wait);
 
 		if (hello.version === 1 && validCode(hello.challenge))
 			return { socket, challenge: hello.challenge, port };
@@ -279,7 +280,53 @@ function waitForClose(socket: WebSocket, signal: AbortSignal) {
 	});
 }
 
+export function useHelperAccess() {
+	const [access, setAccess] = useState<HelperAccess>("checking");
+	const [request, setRequest] = useState<AbortController>();
+	const [check, setCheck] = useState(0);
+
+	useEffect(() =>
+		watchHelperAccess(setAccess), [check]);
+
+	useEffect(() =>
+		() =>
+			request?.abort(), [request, access]);
+
+	async function requestAccess() {
+		if (request)
+			return;
+
+		if (access !== "prompt") {
+			setCheck((count) =>
+				count + 1);
+
+			return;
+		}
+
+		const controller = new AbortController();
+
+		setRequest(controller);
+
+		try {
+			// A user-initiated loopback connection lets the browser ask for access.
+			const local = await openHelper(lastPort ?? ports[0], controller.signal, 90_000);
+
+			local?.socket.close();
+		} finally {
+			setRequest(undefined);
+
+			if (!controller.signal.aborted)
+				setCheck((count) =>
+					count + 1);
+		}
+	}
+
+	return { access, requestAccess, requesting: Boolean(request) };
+}
+
 export function useLocalHelperPresence(userId?: number, token?: string) {
+	const permission = useHelperAccess();
+	const { access } = permission;
 	const [connected, setConnected] = useState(true);
 	const [helperReachable, setHelperReachable] = useState<boolean>();
 
@@ -289,7 +336,7 @@ export function useLocalHelperPresence(userId?: number, token?: string) {
 		setConnected(true));
 
 	useEffect(() => {
-		if (!connected || userId === undefined)
+		if (!connected || userId === undefined || access !== "granted")
 			return;
 
 		const controller = new AbortController();
@@ -364,7 +411,7 @@ export function useLocalHelperPresence(userId?: number, token?: string) {
 			socket?.close();
 			clearTimeout(timer);
 		};
-	}, [connected, userId, token]);
+	}, [connected, userId, token, access]);
 
-	return connected ? helperReachable : undefined;
+	return { ...permission, connected: connected ? helperReachable : undefined };
 }

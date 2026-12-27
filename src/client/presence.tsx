@@ -1,5 +1,5 @@
 import { actions, useClientEvent, usePush, useStoreSelector, useToast, useUserData } from "@sharkord/plugin-sdk/client";
-import { Button, Popover, PopoverContent, PopoverTrigger, TooltipContent, TooltipRoot, TooltipTrigger } from "@sharkord/ui";
+import { AlertDot, Button, Popover, PopoverContent, PopoverTrigger, TooltipContent, TooltipRoot, TooltipTrigger } from "@sharkord/ui";
 import { useCallback, useEffect, useReducer } from "react";
 import { createPortal } from "react-dom";
 import type { TPresencePush, TPublicPush, TSessionNotice, TSharkord } from "../contract";
@@ -9,6 +9,8 @@ import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwor
 import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
 import { clientBuild } from "./client-build";
 import { createPresenceRefresh } from "./refresh";
+import { HelperAccessNotice } from "./helper-access";
+import { needsPermission } from "./helper-permission";
 import { useLocalHelperPresence } from "./local-helper";
 import { useHelperDownloadUrl } from "./releases";
 import styles from "./presence.css" with { type: "text" };
@@ -77,7 +79,10 @@ function DownloadHelper() {
 	);
 }
 
-function ActivityMenu({ activities, connected }: { activities: PublicActivity[]; connected?: boolean }) {
+type LocalHelper = ReturnType<typeof useLocalHelperPresence>;
+
+function ActivityMenu({ activities, helper }: { activities: PublicActivity[]; helper: LocalHelper }) {
+	const attention = needsPermission(helper.access);
 	const [first] = activities;
 	const label = "Activities";
 
@@ -88,22 +93,25 @@ function ActivityMenu({ activities, connected }: { activities: PublicActivity[];
 					type="button"
 					variant="ghost"
 					size="icon"
-					className="rpc-control h-8 w-8 hover:bg-muted/50 pointer-coarse:size-10 text-muted-foreground hover:text-foreground"
+					className="rpc-control relative h-8 w-8 hover:bg-muted/50 pointer-coarse:size-10 text-muted-foreground hover:text-foreground"
 					title={label}
-					aria-label={label}
+					aria-label={attention ? "Activities, local access required" : label}
 				>
 					<span className="rpc-icon">
 						{first ? <ActivityIcon activity={first} /> : <TypeIcon type={0} />}
 					</span>
+					{attention && <AlertDot label="Local access required" className="absolute top-1 right-1 animate-pulse" />}
 				</Button>
 			</PopoverTrigger>
 			<PopoverContent side="top">
 				<strong>{label}</strong>
-				{!first && (
+				{(attention || helper.access === "unsupported" || !first) && (
 					<div className="flex flex-col items-center gap-3 py-4 text-center">
-						{connected === false
-							? <DownloadHelper />
-							: <p className="text-sm text-muted-foreground">No activities</p>}
+						{helper.access !== "granted"
+							? <HelperAccessNotice {...helper} />
+							: helper.connected === false
+								? <DownloadHelper />
+								: <p className="text-sm text-muted-foreground">No activities</p>}
 					</div>
 				)}
 				{activities.map((activity, index) =>
@@ -138,7 +146,7 @@ function hiddenActivity(userId: number) {
 	return userId !== ownId && memberOffline(userId, members);
 }
 
-function content({ userId, kind }: Slot, ownUserId: number | undefined, helperReachable: boolean | undefined) {
+function content({ userId, kind }: Slot, ownUserId: number | undefined, helper: LocalHelper) {
 	if (kind === "inbox")
 		return sessions.length ? <SessionInbox sessions={sessions} /> : null;
 
@@ -151,7 +159,7 @@ function content({ userId, kind }: Slot, ownUserId: number | undefined, helperRe
 	const multiple = activities.length > 1;
 
 	if (kind === "control")
-		return <ActivityMenu activities={activities} connected={helperReachable} />;
+		return <ActivityMenu activities={activities} helper={helper} />;
 
 	if (!activities.length && kind !== "profile")
 		return null;
@@ -332,7 +340,7 @@ export function Background() {
 	const ownUserId = useStoreSelector((state) =>
 		state.ownUserId);
 
-	const helperReachable = useLocalHelperPresence(ownUserId, data.helperToken);
+	const helper = useLocalHelperPresence(ownUserId, data.helperToken);
 
 	const users = useStoreSelector((state) =>
 		state.users);
@@ -400,7 +408,7 @@ export function Background() {
 	const portals = [];
 
 	for (const [node, slot] of targets) {
-		const children = content(slot, ownUserId, helperReachable);
+		const children = content(slot, ownUserId, helper);
 
 		if (children)
 			portals.push(createPortal(children, node, slot.key));

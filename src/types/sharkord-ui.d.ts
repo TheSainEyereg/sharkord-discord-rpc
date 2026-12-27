@@ -48,6 +48,7 @@ declare const Button: (props: TButtonProps) => ReactNode;
 
 type TCardProps = { children: ReactNode; className?: string };
 
+declare const AlertDot: (props: { label: string; className?: string }) => ReactNode;
 declare const Avatar: (props: TCardProps) => ReactNode;
 declare const AvatarFallback: (props: TCardProps) => ReactNode;
 declare const AvatarImage: (props: { src: string; alt: string }) => ReactNode;
@@ -60,6 +61,7 @@ declare const SettingsSection: (props: TSettingsSectionProps) => ReactNode;
 declare const Switch: (props: TSwitchProps) => ReactNode;
 
 export {
+	AlertDot,
 	Avatar,
 	AvatarFallback,
 	AvatarImage,
