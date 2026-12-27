@@ -13,6 +13,7 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Publisher {
     tab: u64,
+    clients: watch::Sender<LocalClients>,
     roles: watch::Receiver<LocalClients>,
     live: Arc<Mutex<Live>>,
     updates: watch::Receiver<()>,
@@ -33,6 +34,7 @@ impl Publisher {
         Self {
             tab,
             roles: clients.subscribe(),
+            clients,
             live,
             updates,
             publishing: false,
@@ -59,6 +61,15 @@ impl Publisher {
         }
 
         loop {
+            if self.roles.borrow().publisher.is_none() {
+                self.clients.send_if_modified(|clients| {
+                    if clients.publisher.is_some() {
+                        return false;
+                    }
+                    clients.publisher = Some(self.tab);
+                    true
+                });
+            }
             let publish = self.roles.borrow_and_update().publisher == Some(self.tab);
             if publish && !self.publishing {
                 self.deadline = Instant::now();
@@ -83,5 +94,51 @@ impl Publisher {
                 _ = self.updates.changed(), if publish => self.deadline = Instant::now(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::advance;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_frozen_publisher_loses_its_role_and_the_next_tab_gets_the_latest_snapshot() {
+        let live = Arc::new(Mutex::new(Live::default()));
+        let clients = watch::Sender::new(LocalClients {
+            count: 2,
+            relays: 2,
+            publisher: Some(1),
+            ..Default::default()
+        });
+        let mut first = Publisher::new(1, clients.clone(), live.clone());
+        let mut second = Publisher::new(2, clients.clone(), live.clone());
+        let start = first.next().await.unwrap();
+        assert_eq!(start["activities"], json!([]));
+        let standby = second.next().await.unwrap();
+        assert!(standby.get("activities").is_none());
+        assert!(!second.acknowledge(standby["sequence"].as_u64().unwrap()));
+        for name in ["Old", "New"] {
+            let mut state = lock(&live);
+            state.activities.insert(1, json!({"name":name}));
+            state.changed();
+        }
+        assert!(!first.acknowledge(standby["sequence"].as_u64().unwrap()));
+        advance(ACK_TIMEOUT).await;
+        assert!(first.next().await.is_none());
+        clients.send_modify(|state| state.publisher = None);
+        let takeover = second.next().await.unwrap();
+        assert_eq!(takeover["activities"], json!([{"name":"New"}]));
+        assert!(takeover["sequence"].as_u64() > start["sequence"].as_u64());
+        assert!(second.acknowledge(takeover["sequence"].as_u64().unwrap()));
+        let now = Instant::now();
+        let heartbeat = second.next().await.unwrap();
+        assert_eq!(now.elapsed(), HEARTBEAT);
+        assert_eq!(heartbeat["activities"], takeover["activities"]);
+        lock(&live).activities.clear();
+        lock(&live).changed();
+        second.acknowledge(heartbeat["sequence"].as_u64().unwrap());
+        assert_eq!(second.next().await.unwrap()["activities"], json!([]));
+        assert_eq!(now.elapsed(), HEARTBEAT);
     }
 }

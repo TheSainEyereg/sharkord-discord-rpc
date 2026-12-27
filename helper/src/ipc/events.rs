@@ -264,6 +264,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_publisher_gets_activity_and_game_subscriptions() {
+        tokio::time::timeout(Duration::from_secs(3), handoff())
+            .await
+            .unwrap();
+    }
+
+    async fn handoff() {
+        let api = api();
+        let live = Arc::new(Mutex::new(Live::default()));
+        let mut first = connect_tab(live.clone(), api.clone(), true).await;
+        let mut second = connect_tab(live.clone(), api.clone(), true).await;
+        let snapshot = receive(&mut first).await;
+        assert_eq!(snapshot["activities"], json!([]));
+        let standby = receive(&mut second).await;
+        assert!(standby.get("activities").is_none());
+        for (socket, frame) in [(&mut first, snapshot), (&mut second, standby)] {
+            send(
+                socket,
+                json!({"type":"snapshotAck","sequence":frame["sequence"]}),
+            )
+            .await;
+        }
+        assert_eq!(receive(&mut first).await["type"], "subscriptions");
+        assert_eq!(api.clients(0).borrow().relays, 2);
+        let game = json!({"name":"Chess"});
+        lock(&live).activities.insert(1, game.clone());
+        lock(&live).changed();
+        assert_eq!(receive(&mut first).await["activities"], json!([game]));
+        first.close(None).await.unwrap();
+        let takeover = receive(&mut second).await;
+        assert_eq!(takeover["activities"], json!([game]));
+        send(
+            &mut second,
+            json!({"type":"snapshotAck","sequence":takeover["sequence"]}),
+        )
+        .await;
+        assert_eq!(receive(&mut second).await["type"], "subscriptions");
+        assert_eq!(api.clients(0).borrow().relays, 1);
+    }
+
+    #[tokio::test]
     async fn authenticated_websocket_relays_subscriptions_commands_and_game_answers() {
         with_ipc_dir(round_trip).await;
     }

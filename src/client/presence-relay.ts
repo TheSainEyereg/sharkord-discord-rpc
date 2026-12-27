@@ -10,16 +10,32 @@ export function startPresenceRelay(socket: WebSocket, server: Server, reconnect:
 	let stopped = false;
 	let connectionId: string | undefined;
 	let deadline = Date.now() + 7000;
-	let timer = setTimeout(reconnect, 7000);
+	let timer = setTimeout(fail, 7000);
 
-	const opening = server.open().catch(() => {
-		if (!stopped)
-			reconnect();
-	});
+	function fail() {
+		if (stopped)
+			return;
+
+		stop();
+		reconnect();
+	}
+
+	function close(id: string) {
+		void server.close(id).catch(() => {
+			// The server expires the link if Sharkord is already disconnected.
+		});
+	}
+
+	const opening = server.open().then((link) => {
+		if (stopped)
+			close(link.connectionId);
+		else
+			connectionId = link.connectionId;
+	}).catch(fail);
 
 	function checkDeadline() {
-		if (!stopped && Date.now() >= deadline)
-			reconnect();
+		if (Date.now() >= deadline)
+			fail();
 	}
 
 	async function message(event: MessageEvent) {
@@ -29,31 +45,29 @@ export function startPresenceRelay(socket: WebSocket, server: Server, reconnect:
 			if (frame?.type !== "snapshot" || !Number.isSafeInteger(frame.sequence))
 				return;
 
+			await opening;
 			checkDeadline();
 
-			const link = await opening;
-
-			if (!link || stopped || socket.readyState !== WebSocket.OPEN)
+			if (!connectionId || stopped || socket.readyState !== WebSocket.OPEN)
 				return;
 
-			connectionId = link.connectionId;
-
 			const { sequence, activities } = frame;
-			const { accepted } = await server.sync({ connectionId: link.connectionId, sequence, activities });
+			const { accepted } = await server.sync({ connectionId, sequence, activities });
+
+			checkDeadline();
 
 			if (stopped)
 				return;
 
 			if (!accepted)
-				return reconnect();
+				return fail();
 
 			socket.send(JSON.stringify({ type: "snapshotAck", sequence }));
 			deadline = Date.now() + 18_000;
 			clearTimeout(timer);
-			timer = setTimeout(reconnect, 18_000);
+			timer = setTimeout(fail, 18_000);
 		} catch {
-			if (!stopped)
-				reconnect();
+			fail();
 		}
 	}
 
@@ -66,10 +80,9 @@ export function startPresenceRelay(socket: WebSocket, server: Server, reconnect:
 		stopped = true;
 		clearTimeout(timer);
 		socket.removeEventListener("message", message);
-		void opening.then((link) =>
-			link && server.close(link.connectionId)).catch(() => {
-			// The server expires the link if Sharkord is already disconnected.
-		});
+
+		if (connectionId)
+			close(connectionId);
 	}
 
 	return {

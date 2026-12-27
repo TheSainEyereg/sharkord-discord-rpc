@@ -77,6 +77,9 @@ export type TPluginCtx = {
 		list(): Promise<{ id: number; name: string }[]>;
 		get(userId: number): Promise<{ id: number; name: string } | undefined>;
 	};
+	events: {
+		on(name: "user:left", listener: (event: { userId: number }) => void): () => void;
+	};
 	tasks: {
 		register(task: {
 			name: string;
@@ -102,6 +105,8 @@ const tokens = new Map<string, number>();
 const presence = new Map<number, TLivePresence>();
 const browserBuilds = new Map<number, TPluginBuild>();
 let discordApi = parseSettings(undefined);
+let stopLeave: (() => void) | undefined;
+const offline = new Set<number>();
 const pairingIds = new Map<number, string>();
 let stopExpiry: (() => void) | undefined;
 
@@ -211,7 +216,7 @@ function presenceChanged(ctx: TPluginCtx, userId: number, previous?: TActivity[]
 function recordHeartbeat(ctx: TPluginCtx, req: IncomingMessage, userId: number, activities: TActivity[]) {
 	const helperId = req.headers["x-rpc-helper-id"];
 
-	if (validId(helperId) && hasPublisher(userId, helperId))
+	if (offline.has(userId) || (validId(helperId) && hasPublisher(userId, helperId)))
 		return;
 
 	const before = liveActivities(userId, true);
@@ -371,6 +376,8 @@ const handlePresence = (
 	if (version && validVersion(version))
 		browserBuilds.set(viewerId, { version, revision: readRevision(query.get("revision")) });
 
+	offline.delete(viewerId);
+
 	const users = [];
 
 	for (const userId of new Set([...presence.keys(), ...clientUsers()])) {
@@ -501,6 +508,12 @@ async function onLoad(ctx: TPluginCtx) {
 	ctx.ui.enable();
 	await loadTokens(ctx);
 	await loadDiscordApi(ctx);
+
+	stopLeave = ctx.events.on("user:left", ({ userId }) => {
+		offline.add(userId);
+		browserBuilds.delete(userId);
+		disconnectHelper(ctx, userId);
+	});
 
 	ctx.actions.register({
 		name: "openHelper",
@@ -718,7 +731,10 @@ async function onLoad(ctx: TPluginCtx) {
 }
 
 function onUnload() {
+	stopLeave?.();
+	stopLeave = undefined;
 	clearTabs();
+	offline.clear();
 	stopExpiry?.();
 	stopExpiry = undefined;
 	cancelSessions();

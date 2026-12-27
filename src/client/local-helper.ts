@@ -1,6 +1,6 @@
 import { clientBuild, tabId } from "./client-build";
 import { startPresenceRelay } from "./presence-relay";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { discover, openHelper, receive, validCode, type LocalSocket } from "./helper-socket";
 import { watchHelperAccess, type HelperAccess } from "./helper-permission";
 import { createGameRelay } from "./game-relay";
@@ -251,10 +251,20 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 	const [connected, setConnected] = useState(true);
 	const [helperReachable, setHelperReachable] = useState<boolean>();
 
-	useClientEvent("connection:lost", () =>
-		setConnected(false));
-	useClientEvent("connection:restored", () =>
-		setConnected(true));
+	const activeRef = useRef<AbortController | null>(null);
+	const [generation, setGeneration] = useState(0);
+
+	useClientEvent("connection:lost", () => {
+		activeRef.current?.abort();
+		setConnected(false);
+		setRelay(undefined);
+		setHelperReachable(undefined);
+	});
+	useClientEvent("connection:restored", () => {
+		setConnected(true);
+		setGeneration((value) =>
+			value + 1);
+	});
 
 	useEffect(() => {
 		if (!connected || userId === undefined || access !== "granted")
@@ -263,6 +273,8 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 		const controller = new AbortController();
 		const { signal } = controller;
 		const credential = token;
+
+		activeRef.current = controller;
 
 		let presence: ReturnType<typeof startPresenceRelay> | undefined;
 
@@ -388,26 +400,50 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 			}
 		}
 
+		function suspend() {
+			controller.abort();
+			presence?.stop();
+			socket?.close();
+			clearTimeout(timer);
+		}
+
+		function resume() {
+			if (signal.aborted)
+				setGeneration((value) =>
+					value + 1);
+			else
+				retryNow();
+		}
+
 		function retryNow() {
-			if (timer === undefined || document.hidden)
+			presence?.checkDeadline();
+
+			if (signal.aborted || timer === undefined || document.hidden)
 				return;
 
 			clearTimeout(timer);
 			void connect();
 		}
 
+		window.addEventListener("pagehide", suspend);
+		window.addEventListener("pageshow", resume);
+		document.addEventListener("freeze", suspend);
+		document.addEventListener("resume", resume);
 		window.addEventListener("focus", retryNow);
 		document.addEventListener("visibilitychange", retryNow);
 		void connect();
 
 		return () => {
+			window.removeEventListener("pagehide", suspend);
+			window.removeEventListener("pageshow", resume);
+			document.removeEventListener("freeze", suspend);
+			document.removeEventListener("resume", resume);
 			window.removeEventListener("focus", retryNow);
 			document.removeEventListener("visibilitychange", retryNow);
-			controller.abort();
-			socket?.close();
-			clearTimeout(timer);
+			suspend();
+			activeRef.current = null;
 		};
-	}, [connected, userId, token, access]);
+	}, [generation, connected, userId, token, access]);
 
 	return { ...permission, relay, connected: connected ? helperReachable : undefined };
 }

@@ -385,11 +385,20 @@ export function Background() {
 	useClientEvent("connection:restored", refresh);
 
 	useEffect(() => {
+		function restorePage(event: PageTransitionEvent) {
+			if (event.persisted)
+				void refresh();
+		}
+
+		window.addEventListener("pageshow", restorePage);
+		document.addEventListener("resume", refresh);
 		redraw = renderSlots;
 		redraw();
 		void refresh();
 
 		return () => {
+			window.removeEventListener("pageshow", restorePage);
+			document.removeEventListener("resume", refresh);
 			redraw = undefined;
 			stop();
 			request = undefined;

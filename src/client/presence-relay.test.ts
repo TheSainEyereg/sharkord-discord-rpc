@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { startPresenceRelay } from "./presence-relay";
 
 class Socket extends EventTarget {
@@ -79,4 +79,38 @@ test("close a delayed registration after disconnect without forwarding stale dat
 	await Bun.sleep(0);
 	expect(closed).toEqual(["old"]);
 	expect(socket.frames).toEqual([]);
+});
+
+test("discard queued activity after sleep and request a fresh connection once", async () => {
+	const socket = new Socket();
+	const clock = spyOn(Date, "now").mockReturnValue(100);
+	const sent: number[] = [];
+	let reconnects = 0;
+
+	const relay = startPresenceRelay(socket as unknown as WebSocket, {
+		open: async () =>
+			({ connectionId: "link" }),
+		sync: async ({ sequence }) => {
+			sent.push(sequence);
+
+			return { accepted: true };
+		},
+		close: async () => {}
+	}, () => {
+		reconnects++;
+	});
+
+	try {
+		socket.receive({ type: "snapshot", sequence: 1, activities: [] });
+		await Bun.sleep(0);
+		clock.mockReturnValue(60_100);
+		socket.receive({ type: "snapshot", sequence: 2, activities: [] });
+		await Bun.sleep(0);
+		relay.checkDeadline();
+		expect(sent).toEqual([1]);
+		expect(reconnects).toBe(1);
+	} finally {
+		relay.stop();
+		clock.mockRestore();
+	}
 });
