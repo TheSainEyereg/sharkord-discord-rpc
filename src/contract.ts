@@ -21,6 +21,25 @@ type TActivityAssets = {
 
 type TSessionAction = "join" | "spectate" | "ask" | "invite";
 
+export const GAME_DELIVERY_MS = 4000;
+
+const gameEvents = {
+	join: "ACTIVITY_JOIN",
+	spectate: "ACTIVITY_SPECTATE",
+	ask: "ACTIVITY_JOIN_REQUEST",
+	invite: "ACTIVITY_INVITE"
+} as const;
+
+type TGameCommand = {
+	applicationId: string;
+	event: typeof gameEvents[TSessionAction];
+	id: string;
+	receipt: string;
+	data: unknown;
+};
+
+type TGameDelivery = { command?: TGameCommand; retryAfter?: number };
+
 type TSessionNotice = {
 	id: string;
 	action: TSessionAction;
@@ -121,8 +140,12 @@ type TSharkord = {
 			payload: TSessionRequest;
 			response: TSessionResult;
 		};
+		gameEvent: {
+			payload: Pick<TSessionNotice, "id" | "applicationId" | "action"> & { ack?: string };
+			response: TGameDelivery;
+		};
 		answerActivity: {
-			payload: { id: string; accept: boolean };
+			payload: { id: string; accept: boolean; applicationId?: string; action?: TSessionAction };
 			response: TSessionResult;
 		};
 		linkHelper: { payload: Record<string, never>; response: { token: string } };
@@ -136,7 +159,11 @@ type TSharkord = {
 	push: TPublicPush | TPrivatePush;
 };
 
+export { gameEvents };
+
 export type {
+	TGameCommand,
+	TGameDelivery,
 	TActivity,
 	TActivityAssets,
 	TActivityButton,

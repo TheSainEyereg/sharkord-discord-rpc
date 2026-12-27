@@ -804,3 +804,56 @@ test("reconnecting restores CDN settings and only the viewer's game requests", a
 		onUnload();
 	}
 });
+
+test("an older helper can approve a request for a guest using the client relay", async () => {
+	const mock = mockCtx();
+
+	await onLoad(mock.ctx as TPluginCtx);
+
+	try {
+		tokens.set("host", 8);
+		tokens.set("guest", 7);
+
+		const game = { application_id: "123", name: "Chess", type: 0, created_at: 4, secrets: { join: "private" } };
+
+		presence.set(8, { activities: [game], seenAt: Date.now() });
+		presence.set(7, { activities: [], seenAt: Date.now() });
+
+		const poll = mockRes();
+		const subscriptions = [{ applicationId: "123", event: "ACTIVITY_JOIN_REQUEST" }];
+
+		await mock.routes.get("POST /events")!(mockReq("host", JSON.stringify({ subscriptions })), poll.res, {});
+		await mock.actions.get("enterActivity")!({ userId: 7 }, { userId: 8, applicationId: "123", createdAt: 4, action: "ask" });
+
+		const { event } = poll.json() as { event: { id: string; receipt: string } };
+		const get = mock.actions.get("gameEvent")!;
+		const request = { id: event.id, applicationId: "123", action: "ask" };
+
+		expect(await get({ userId: 8 }, request)).toHaveProperty("retryAfter");
+		expect(await get({ userId: 7 }, request)).toEqual({});
+
+		const response = mockRes();
+		const answer = { id: event.id, applicationId: "123", accept: true };
+
+		await mock.routes.get("POST /answer")!(mockReq("host", JSON.stringify(answer)), response.res, {});
+		expect(response.json()).toEqual({ status: "queued" });
+
+		const join = { ...request, action: "join" };
+		const { command } = await get({ userId: 7 }, join) as { command: { receipt: string; data: unknown } };
+
+		expect(command.receipt).not.toEqual(event.receipt);
+		expect(command.data).toEqual({ secret: "private" });
+
+		const duplicate = mockRes();
+		const guest = { subscriptions: [{ applicationId: "123", event: "ACTIVITY_JOIN" }] };
+
+		await mock.routes.get("POST /events")!(mockReq("guest", JSON.stringify(guest)), duplicate.res, {});
+		expect(duplicate.status()).toBe(0);
+		duplicate.close();
+		await get({ userId: 7 }, { ...join, ack: command.receipt });
+		expect(await get({ userId: 7 }, join)).toEqual({});
+		expect(JSON.stringify(mock.privatePushes)).not.toContain("private");
+	} finally {
+		onUnload();
+	}
+});

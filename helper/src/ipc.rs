@@ -1,3 +1,5 @@
+pub(crate) mod events;
+
 use crate::worker::{lock, supervise};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -80,6 +82,7 @@ pub(crate) struct Live {
     pub scanned: HashMap<String, Value>,
     updates: watch::Sender<()>,
     next_offer_id: u64,
+    events: events::Events,
 }
 
 impl Live {
@@ -195,8 +198,9 @@ pub async fn serve(
     let published = Arc::new(Mutex::new(HashSet::new()));
     let (added, mut new_links) = tokio::sync::mpsc::unbounded_channel();
     let local_api = api.clone();
+    let local_live = live.clone();
     workers.spawn(async move {
-        if let Err(error) = crate::local::listen(local_api, added).await {
+        if let Err(error) = crate::local::listen(local_api, added, local_live).await {
             eprintln!("local helper listener unavailable: {error}");
         }
     });
@@ -206,12 +210,6 @@ pub async fn serve(
         let published = published.clone();
         workers.spawn(supervise("presence publisher", move || {
             publish(sender, state, server, published)
-        }));
-
-        let source = api.clone();
-        let state = live.clone();
-        workers.spawn(supervise("event poll", move || {
-            poll_events(source, state, server)
         }));
     };
     for server in 0..api.server_count() {
@@ -259,7 +257,7 @@ pub async fn serve(
                     let id = next_id;
                     next_id += 1;
                     let client = handle_client(
-                        stream, api.clone(), discord.clone(), live.clone(), id, own_slot.clone(),
+                        stream, discord.clone(), live.clone(), id, own_slot.clone(),
                     );
                     workers.spawn(async move {
                         if let Err(error) = client.await {
@@ -277,7 +275,7 @@ pub async fn serve(
 
     drop(listener);
     workers.shutdown().await;
-    // A pending long poll or a slow server must not delay the other clears.
+    // A slow server must not delay the other clears.
     let published = std::mem::take(&mut *lock(&published));
     for server in published {
         let api = api.clone();
@@ -305,7 +303,6 @@ impl Drop for Registration {
 
 async fn handle_client(
     mut stream: Stream,
-    api: Api,
     discord: Discord,
     live: Arc<Mutex<Live>>,
     id: u64,
@@ -385,8 +382,22 @@ async fn handle_client(
             OP_FRAME => {
                 let message: Value = serde_json::from_slice(&payload)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                if let Some((offer, accept)) = take_offer(&live, id, &message) {
+                    let nonce = message["nonce"].clone();
+                    if events::answer(&live, offer.server, &offer.id, &client_id, accept).await {
+                        send_json(
+                            &writer,
+                            OP_FRAME,
+                            json!({"cmd":message["cmd"], "evt":null, "nonce":nonce, "data":null}),
+                        )
+                        .await?;
+                    } else {
+                        send_error(&writer, nonce, 4000, "request unavailable").await?;
+                    }
+                    continue;
+                }
                 relay.forward_frame(&message, payload);
-                handle_command(&writer, &api, &discord, &live, id, &client_id, message).await?;
+                handle_command(&writer, &discord, &live, id, &client_id, message).await?;
             }
             other => {
                 return Err(io::Error::new(
@@ -402,9 +413,27 @@ async fn handle_client(
     Ok(())
 }
 
+// A reply to a Sharkord offer belongs only to its originating account.
+fn take_offer(live: &Mutex<Live>, id: u64, message: &Value) -> Option<(Offer, bool)> {
+    let (invite, accept) = match message["cmd"].as_str()? {
+        "SEND_ACTIVITY_JOIN_INVITE" => (false, true),
+        "CLOSE_ACTIVITY_REQUEST" | "CLOSE_ACTIVITY_JOIN_REQUEST" => (false, false),
+        "ACCEPT_ACTIVITY_INVITE" => (true, true),
+        _ => return None,
+    };
+    let user = message.pointer("/args/user_id")?.as_str()?;
+    let mut state = lock(live);
+    let offers = &mut state.clients.get_mut(&id)?.offers;
+    let index = offers.iter().position(|offer| {
+        offer.invite == invite
+            && offer.user == user
+            && offer.received.elapsed() < Duration::from_secs(90)
+    })?;
+    Some((offers.remove(index), accept))
+}
+
 async fn handle_command(
     stream: &Writer,
-    api: &Api,
     discord: &Discord,
     live: &Arc<Mutex<Live>>,
     id: u64,
@@ -464,49 +493,6 @@ async fn handle_command(
             )
             .await
         }
-        "SEND_ACTIVITY_JOIN_INVITE"
-        | "CLOSE_ACTIVITY_REQUEST"
-        | "CLOSE_ACTIVITY_JOIN_REQUEST"
-        | "ACCEPT_ACTIVITY_INVITE" => {
-            let invite = cmd == "ACCEPT_ACTIVITY_INVITE";
-            let user = message.pointer("/args/user_id").and_then(Value::as_str);
-            let offer = {
-                let mut state = lock(live);
-                let client = state.clients.get_mut(&id).unwrap();
-                client
-                    .offers
-                    .iter()
-                    .position(|o| {
-                        o.invite == invite
-                            && Some(o.user.as_str()) == user
-                            && o.received.elapsed() < Duration::from_secs(90)
-                    })
-                    .map(|index| client.offers.remove(index))
-            };
-            let Some(offer) = offer else {
-                return send_error(stream, nonce, 4000, "no pending request").await;
-            };
-            let accept = matches!(cmd, "SEND_ACTIVITY_JOIN_INVITE" | "ACCEPT_ACTIVITY_INVITE");
-            let result = api
-                .session_request(
-                    offer.server,
-                    "answer",
-                    json!({ "id": offer.id, "applicationId": client_id, "accept": accept }),
-                )
-                .await;
-            if !matches!(
-                result.as_ref().ok().and_then(|res| res["status"].as_str()),
-                Some("queued" | "declined")
-            ) {
-                return send_error(stream, nonce, 4000, "request unavailable").await;
-            }
-            send_json(
-                stream,
-                OP_FRAME,
-                json!({"cmd":cmd, "evt":null, "nonce":nonce, "data":null}),
-            )
-            .await
-        }
         "SUBSCRIBE" | "UNSUBSCRIBE" => {
             if let Some(evt) = message["evt"].as_str().filter(|evt| supported_event(evt)) {
                 let mut state = lock(live);
@@ -516,6 +502,7 @@ async fn handle_command(
                 } else {
                     client.events.remove(evt);
                 }
+                state.events.changed();
             }
             send_json(
                 stream,
@@ -595,6 +582,7 @@ fn normalized_name(name: &str) -> String {
 fn clear_if_owner(live: &Mutex<Live>, id: u64) {
     let mut state = lock(live);
     state.clients.remove(&id);
+    state.events.changed();
     if state.activities.remove(&id).is_some() {
         state.changed();
     }
@@ -697,51 +685,6 @@ fn supported_event(event: &str) -> bool {
         event,
         "ACTIVITY_JOIN" | "ACTIVITY_SPECTATE" | "ACTIVITY_JOIN_REQUEST" | "ACTIVITY_INVITE"
     )
-}
-
-async fn poll_events(api: Api, live: Arc<Mutex<Live>>, server: usize) {
-    let mut ack: Option<String> = None;
-    let mut clients = api.clients(server).subscribe();
-    loop {
-        if clients.wait_for(|local| local.count > 0).await.is_err() {
-            return;
-        }
-        let subscriptions: Vec<_> = {
-            let state = lock(&live);
-            state
-                .clients
-                .values()
-                .flat_map(|client| {
-                    client
-                        .events
-                        .iter()
-                        .map(|event| json!({"applicationId": client.app, "event": event}))
-                })
-                .collect()
-        };
-        if subscriptions.is_empty() && ack.is_none() {
-            sleep(Duration::from_secs(1)).await;
-            continue;
-        }
-        let result = tokio::select! {
-            result = api.session_request(server, "events", json!({"subscriptions": subscriptions, "ack":ack})) => result,
-            _ = clients.wait_for(|local| local.count == 0) => continue,
-        };
-        match result {
-            Ok(reply) => {
-                ack = None;
-                let event = &reply["event"];
-                if !event.is_null() {
-                    if dispatch_event(&live, server, event).await {
-                        ack = event["receipt"].as_str().map(str::to_owned);
-                    } else {
-                        sleep(Duration::from_secs(1)).await;
-                    }
-                }
-            }
-            Err(_) => sleep(Duration::from_secs(5)).await,
-        }
-    }
 }
 
 async fn dispatch_event(live: &Mutex<Live>, server: usize, event: &Value) -> bool {
@@ -1001,7 +944,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    async fn with_ipc_dir(test: impl AsyncFnOnce()) {
+    pub(super) async fn with_ipc_dir(test: impl AsyncFnOnce()) {
         static LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
         let _guard = LOCK.lock().await;
         let dir = std::env::temp_dir().join(format!(
@@ -1063,8 +1006,8 @@ mod tests {
             let client = tokio::spawn(async move {
                 let stream = helper.accept().await.unwrap();
                 let api = Api::new(&[]).unwrap();
-                let discord = Discord::new(api.clone());
-                handle_client(stream, api, discord, live, 1, own_slot)
+                let discord = Discord::new(api);
+                handle_client(stream, discord, live, 1, own_slot)
                     .await
                     .unwrap();
             });
@@ -1172,7 +1115,6 @@ mod tests {
             tokio::time::pause();
             let error = handle_client(
                 stream,
-                api.clone(),
                 Discord::new(api),
                 live.clone(),
                 1,

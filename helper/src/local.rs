@@ -1,6 +1,7 @@
 use std::io;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
@@ -24,6 +25,7 @@ use crate::{
     api::{Api, LocalClients},
     config::{self, ServerLink},
     control::Control,
+    ipc::{events::Relay, Live},
 };
 
 const PORTS: std::ops::RangeInclusive<u16> = 16460..=16464;
@@ -124,7 +126,11 @@ pub async fn authorize_pairing(
     Ok(())
 }
 
-pub async fn listen(api: Api, added: mpsc::UnboundedSender<usize>) -> io::Result<()> {
+pub async fn listen(
+    api: Api,
+    added: mpsc::UnboundedSender<usize>,
+    live: Arc<Mutex<Live>>,
+) -> io::Result<()> {
     let mut listener = None;
     for port in PORTS {
         if let Ok(bound) = TcpListener::bind(("127.0.0.1", port)).await {
@@ -146,8 +152,9 @@ pub async fn listen(api: Api, added: mpsc::UnboundedSender<usize>) -> io::Result
                 let api = api.clone();
                 let added = added.clone();
                 let window = window.clone();
+                let live = live.clone();
                 clients.spawn(async move {
-                    let _ = handle(stream, api, added, window).await;
+                    let _ = handle(stream, api, added, window, live).await;
                 });
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
@@ -177,6 +184,9 @@ async fn read_json(socket: &mut Socket) -> Option<Value> {
         .await
         .ok()??
         .ok()?;
+    if message.len() > 4096 {
+        return None;
+    }
     serde_json::from_str(message.to_text().ok()?).ok()
 }
 
@@ -216,6 +226,7 @@ async fn handle(
     api: Api,
     added: mpsc::UnboundedSender<usize>,
     window: watch::Sender<Option<Pairing>>,
+    live: Arc<Mutex<Live>>,
 ) -> Option<()> {
     let mut origin = String::new();
     let mut socket = timeout(
@@ -239,8 +250,8 @@ async fn handle(
             },
             Some(
                 WebSocketConfig::default()
-                    .max_message_size(Some(4096))
-                    .max_frame_size(Some(4096)),
+                    .max_message_size(Some(64 * 1024))
+                    .max_frame_size(Some(64 * 1024)),
             ),
         ),
     )
@@ -311,11 +322,20 @@ async fn handle(
     if registrations.is_empty() {
         return None;
     }
-    send(
-        &mut socket,
-        json!({"type":"connected","helperVersion":env!("CARGO_PKG_VERSION")}),
-    )
-    .await?;
+    let mut connected = json!({"type":"connected","helperVersion":env!("CARGO_PKG_VERSION")});
+    let link = registrations.first()?;
+    let event_nonce = tag_field(&request, "eventNonce")
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()));
+    if let Some(value) = event_nonce {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, link.token.as_bytes());
+        let signed = hmac::sign(
+            &key,
+            format!("events:{origin}:{account}:{challenge}:{value}").as_bytes(),
+        );
+        connected["eventProof"] = json!(hex(signed.as_ref()));
+    }
+    send(&mut socket, connected).await?;
+    let mut relay: Option<Relay> = None;
 
     // WebSocket ping/pong is handled by the browser even when its JS timers slow down.
     let mut ping = interval(Duration::from_secs(15));
@@ -331,7 +351,26 @@ async fn handle(
                 waiting = true;
                 timeout(Duration::from_secs(5), socket.send(Message::Ping(nonce.to_vec().into()))).await.ok()?.ok()?;
             }
+            outgoing = async { relay.as_mut()?.next().await }, if relay.is_some() => {
+                send(&mut socket, outgoing?).await?;
+            }
             message = socket.next() => match message {
+                Some(Ok(Message::Text(text))) if event_nonce.is_some() => {
+                    let message: Value = serde_json::from_str(&text).ok()?;
+                    let link = registrations.first()?;
+                    if api.links().get(link.index)?.token != link.token {
+                        break;
+                    }
+                    match message["type"].as_str()? {
+                        "events" if relay.is_none() => relay = Some(Relay::new(link.index, live.clone())),
+                        "command" => {
+                            let ack = relay.as_ref()?.deliver(&message["command"]).await?;
+                            send(&mut socket, ack).await?;
+                        }
+                        "answerResult" => relay.as_mut()?.complete(&message),
+                        _ => break,
+                    }
+                }
                 Some(Ok(Message::Pong(payload))) if payload.as_ref() == nonce => waiting = false,
                 Some(Ok(Message::Ping(_))) => timeout(Duration::from_secs(5), socket.flush()).await.ok()?.ok()?,
                 _ => break,
@@ -432,4 +471,11 @@ async fn pair(
         }
     }
     send(socket, json!({"type":"paired"})).await
+}
+
+#[cfg(all(test, unix))]
+pub(crate) async fn test_socket(stream: TcpStream, api: Api, live: Arc<Mutex<Live>>) {
+    let (added, _) = mpsc::unbounded_channel();
+    let (window, _) = watch::channel(None);
+    handle(stream, api, added, window, live).await;
 }

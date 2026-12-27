@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { discover, openHelper, receive, validCode, type LocalSocket } from "./helper-socket";
 import { watchHelperAccess, type HelperAccess } from "./helper-permission";
-import { useClientEvent } from "@sharkord/plugin-sdk/client";
+import { createGameRelay } from "./game-relay";
+import type { TSessionNotice, TSharkord } from "../contract";
+import { createCallAction, useClientEvent } from "@sharkord/plugin-sdk/client";
 
+const callAction = createCallAction<TSharkord>();
 const ports = [16460, 16461, 16462, 16463, 16464];
 let lastPort: number | undefined;
 
@@ -235,7 +238,12 @@ export function useHelperAccess() {
 	return { access, requestAccess, requesting: Boolean(request) };
 }
 
-export function useLocalHelperPresence(userId?: number, token?: string) {
+export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: number, token?: string) {
+	const [relay, setRelay] = useState<ReturnType<typeof createGameRelay>>();
+
+	useEffect(() =>
+		relay?.update(sessions), [relay, sessions]);
+
 	const permission = useHelperAccess();
 	const { access } = permission;
 	const [connected, setConnected] = useState(true);
@@ -271,9 +279,18 @@ export function useLocalHelperPresence(userId?: number, token?: string) {
 
 			attempt.throwIfAborted();
 
-			const reply = await exchange(local.socket, { type: "presence", userId: String(userId), proof }, attempt);
+			const eventNonce = hex(crypto.getRandomValues(new Uint8Array(32)));
+			const reply = await exchange(local.socket, { type: "presence", userId: String(userId), proof, eventNonce }, attempt);
 
-			return reply.type === "connected";
+			// Older helpers only authenticate the browser and keep using their direct event route.
+			if (reply.type !== "connected" || reply.eventProof === undefined)
+				return reply.type === "connected";
+
+			const response = bytes(`events:${window.location.origin}:${userId}:${local.challenge}:${eventNonce}`);
+
+			local.gameEvents = validCode(reply.eventProof) && await crypto.subtle.verify("HMAC", key, fromHex(reply.eventProof), response);
+
+			return local.gameEvents;
 		}
 
 		async function connect() {
@@ -308,10 +325,21 @@ export function useLocalHelperPresence(userId?: number, token?: string) {
 			}
 
 			delay = 250;
-			await waitForClose(socket, signal);
 
-			if (!signal.aborted)
+			const events = local.gameEvents && socket.readyState === WebSocket.OPEN
+				? createGameRelay(socket, (request) =>
+					callAction("gameEvent", request), (answer) =>
+					callAction("answerActivity", answer))
+				: undefined;
+
+			setRelay(events);
+			await waitForClose(socket, signal);
+			events?.stop();
+
+			if (!signal.aborted) {
+				setRelay(undefined);
 				void connect();
+			}
 		}
 
 		function retryNow() {
@@ -335,5 +363,5 @@ export function useLocalHelperPresence(userId?: number, token?: string) {
 		};
 	}, [connected, userId, token, access]);
 
-	return { ...permission, connected: connected ? helperReachable : undefined };
+	return { ...permission, relay, connected: connected ? helperReachable : undefined };
 }

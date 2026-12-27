@@ -112,7 +112,7 @@ function SessionNotice({ notice }: { notice: TSessionNotice }) {
 		setBusy(true);
 
 		try {
-			const { status } = await callAction("answerActivity", { id, accept });
+			const { status } = await callAction("answerActivity", { id, accept, action });
 
 			if (status === "queued" && action === "ask")
 				toast.success("Join request accepted.");

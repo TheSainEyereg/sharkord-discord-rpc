@@ -103,21 +103,6 @@ impl Api {
             .map_err(|error| format!("{}: {}", target.server, error.without_url()))
     }
 
-    pub async fn session_request(
-        &self,
-        server: usize,
-        route: &str,
-        body: Value,
-    ) -> Result<Value, String> {
-        let target = lock(&self.servers)[server].clone();
-        let request = self
-            .client
-            .post(endpoint(&target, route)?)
-            .bearer_auth(&target.token)
-            .json(&body);
-        http::json(request, 64 * 1024).await
-    }
-
     pub async fn application_rpc(&self, client_id: &str) -> Result<Value, String> {
         self.first_json(&format!("application/{client_id}"), 1024 * 1024)
             .await
@@ -232,7 +217,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publishes_while_the_same_server_holds_an_event_poll() {
+    async fn publishes_independently_for_two_accounts_on_the_same_server() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut api = Api::new(&[
             ServerLink {
@@ -247,13 +232,9 @@ mod tests {
         .unwrap();
         api.client = reqwest::Client::builder().no_proxy().build().unwrap();
         let client = api.clone();
-        let poll = tokio::spawn(async move {
-            client
-                .session_request(0, "events", json!({"ack":"received"}))
-                .await
-        });
-        let (mut events, request) = receive(&listener, "events", "alice-token").await;
-        assert_eq!(request["ack"], "received");
+        let alice = tokio::spawn(async move { client.post_activities(0, &[]).await });
+        let (mut first, request) = receive(&listener, "activity", "alice-token").await;
+        assert_eq!(request, json!({"activities":[]}));
         let post =
             tokio::spawn(async move { api.post_activities(1, &[json!({"name":"Example"})]).await });
         let (mut activity, request) = timeout(
@@ -268,11 +249,11 @@ mod tests {
             .await
             .unwrap();
         post.await.unwrap().unwrap();
-        assert!(!poll.is_finished());
-        events
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"event\":null}")
+        assert!(!alice.is_finished());
+        first
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
             .await
             .unwrap();
-        assert_eq!(poll.await.unwrap().unwrap(), json!({"event":null}));
+        alice.await.unwrap().unwrap();
     }
 }

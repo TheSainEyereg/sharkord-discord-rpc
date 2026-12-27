@@ -1,5 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
-import { answerActivity, cancelSessions, enterActivity, expireSessions, notices } from "./sessions";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { answerActivity, cancelSessions, enterActivity, expireSessions, gameEvent, notices } from "./sessions";
 import type { TActivity, TPrivatePush } from "../contract";
 
 afterEach(() =>
@@ -75,4 +75,47 @@ test("declining or unlinking cancels outstanding requests", () => {
 	enter("invite");
 	cancelSessions(1, push);
 	expect(notices(2)).toEqual([]);
+});
+
+test("only the recipient can claim a command and retries keep its receipt", () => {
+	const { enter, find, push, game } = setup();
+
+	game.party!.privacy = 1;
+	enter("join");
+
+	const [notice] = notices(2);
+
+	expect(gameEvent(1, notice, find, push)).toEqual({});
+	expect(gameEvent(2, { ...notice, applicationId: "456" }, find, push)).toEqual({});
+
+	const first = gameEvent(2, notice, find, push).command!;
+
+	expect(first.data).toEqual({ secret: "private" });
+	expect(gameEvent(2, notice, find, push).retryAfter).toBeGreaterThan(0);
+
+	const now = Date.now();
+	const clock = spyOn(Date, "now").mockReturnValue(now + 5000);
+
+	try {
+		expect(gameEvent(2, notice, find, push).command).toEqual(first);
+		gameEvent(1, { ...notice, ack: first.receipt }, find, push);
+		expect(notices(2)).toHaveLength(1);
+		gameEvent(2, { ...notice, ack: first.receipt }, find, push);
+		expect(notices(2)).toEqual([]);
+	} finally {
+		clock.mockRestore();
+	}
+});
+
+test("a stale game or UI decline cannot cancel an invite that already became a join", () => {
+	const { enter, answer, find, push } = setup();
+
+	enter("invite");
+
+	const [notice] = notices(2);
+
+	expect(answer(2, notice.id, true).status).toBe("queued");
+	expect(answer(2, notice.id, false, "123").status).toBe("unavailable");
+	expect(answerActivity(2, { ...notice, accept: false }, find, push).status).toBe("unavailable");
+	expect(notices(2)[0].action).toBe("join");
 });

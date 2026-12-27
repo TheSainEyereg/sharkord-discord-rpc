@@ -340,7 +340,7 @@ export function Background() {
 	const ownUserId = useStoreSelector((state) =>
 		state.ownUserId);
 
-	const helper = useLocalHelperPresence(ownUserId, data.helperToken);
+	const helper = useLocalHelperPresence(sessions, ownUserId, data.helperToken);
 
 	const users = useStoreSelector((state) =>
 		state.users);
@@ -365,10 +365,14 @@ export function Background() {
 			if (request)
 				request.sessionsChanged = true;
 
-			for (const item of push.sessions)
+			for (const item of push.sessions) {
+				if ((item.action === "join" || item.action === "spectate") && helper.relay?.subscribed(item))
+					continue;
+
 				if (!sessions.some((old) =>
 					old.id === item.id && old.action === item.action))
 					toast.info(`${noticeText(item)} Open Game requests next to your microphone.`);
+			}
 
 			sessions = push.sessions;
 			redraw?.();

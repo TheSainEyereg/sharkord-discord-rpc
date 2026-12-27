@@ -18,7 +18,7 @@ import {
 import { serveArtwork, stopArtwork } from "./artwork";
 import { releaseLinks } from "./releases";
 import { bearerToken, readBody, sendJson } from "./http";
-import { answerActivity, cancelSessions, enterActivity, expireSessions, notices, pollEvents } from "./sessions";
+import { answerActivity, cancelSessions, enterActivity, expireSessions, gameEvent, notices, pollEvents } from "./sessions";
 
 const HEARTBEAT_MS = 45_000;
 const HEARTBEAT_INTERVAL_MS = 15_000;
@@ -490,10 +490,20 @@ async function onLoad(ctx: TPluginCtx) {
 	});
 
 	ctx.actions.register({
+		name: "gameEvent",
+		logPayload: false,
+		async executes({ userId }, payload) {
+			return gameEvent(userId, payload, liveActivities, ctx.push.toUser);
+		}
+	});
+
+	ctx.actions.register({
 		name: "answerActivity",
 		logPayload: false,
 		async executes({ userId }, payload) {
-			return answerActivity(userId, payload, liveActivities, ctx.push.toUser);
+			const app = (payload as { applicationId?: string } | null)?.applicationId;
+
+			return answerActivity(userId, payload, liveActivities, ctx.push.toUser, app);
 		}
 	});
 
