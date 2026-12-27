@@ -16,7 +16,11 @@ fn help_and_version_work_without_a_valid_environment() {
     assert!(help.stderr.is_empty());
     assert_eq!(help.stdout, run(&["-h"]).stdout);
     let text = String::from_utf8(help.stdout).unwrap();
-    assert!(text.contains("--enable-autostart"));
+    assert!(text.contains("--autostart-enable"));
+    assert!(text.contains("--autostart-disable"));
+    assert!(text.contains("--autostart-status"));
+    assert!(!text.contains("--enable-autostart"));
+    assert!(!text.contains("--disable-autostart"));
     assert!(text.lines().all(|line| line.len() <= 80));
 
     let version = run(&["--version"]);

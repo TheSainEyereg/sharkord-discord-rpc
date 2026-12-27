@@ -73,16 +73,16 @@ Only one instance runs at a time. Pairing with a new server, changing a token, r
 After pairing, run the following commands from the copy you intend to keep.
 
 ```sh
-sharkord-rpc-helper --enable-autostart
+sharkord-rpc-helper --autostart-enable
 sharkord-rpc-helper --autostart-status
 ```
 
-The helper starts at your next desktop login. Use `--start` to start it now. If you move or rename the binary, run `--enable-autostart` again from the new location to replace the saved path.
+The helper starts at your next desktop login. Use `--start` to start it now. If you move or rename the binary, run `--autostart-enable` again from the new location to replace the saved path.
 
 `--stop` leaves autostart enabled. To turn it off and stop the current process, run both commands.
 
 ```sh
-sharkord-rpc-helper --disable-autostart
+sharkord-rpc-helper --autostart-disable
 sharkord-rpc-helper --stop
 ```
 

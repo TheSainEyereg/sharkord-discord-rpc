@@ -157,8 +157,8 @@ esac
 fn autostart_requires_systemd_without_falling_back_to_xdg() {
     let profile = Profile::new("no-systemd");
     for action in [
-        "--enable-autostart",
-        "--disable-autostart",
+        "--autostart-enable",
+        "--autostart-disable",
         "--autostart-status",
     ] {
         let output = profile
@@ -185,14 +185,14 @@ fn migrate_desktop_entry_only_after_systemd_enables_the_unit() {
     fs::write(profile.0.join("fail"), "").unwrap();
     let output = profile
         .command(HELPER)
-        .arg("--enable-autostart")
+        .arg("--autostart-enable")
         .output()
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("enable failed"));
     assert!(desktop.exists());
     fs::remove_file(profile.0.join("fail")).unwrap();
-    profile.run(&["--enable-autostart"]);
+    profile.run(&["--autostart-enable"]);
     assert!(!desktop.exists());
     fs::write(profile.0.join("state"), "disabled\n").unwrap();
     assert!(profile.run(&["--autostart-status"]).contains("disabled"));
@@ -205,12 +205,12 @@ fn autostart_follows_the_moved_binary_and_survives_stop() {
     mock_systemctl(&profile);
     let moved = profile.0.join("New 100% & portable");
     fs::copy(HELPER, &moved).unwrap();
-    profile.run(&["--enable-autostart"]);
+    profile.run(&["--autostart-enable"]);
     profile.run(&["--stop"]);
     assert!(profile.run(&["--autostart-status"]).contains("enabled"));
     assert!(profile
         .command(moved.to_str().unwrap())
-        .arg("--enable-autostart")
+        .arg("--autostart-enable")
         .status()
         .unwrap()
         .success());
@@ -230,8 +230,8 @@ fn autostart_follows_the_moved_binary_and_survives_stop() {
     #[cfg(target_os = "macos")]
     assert!(text.contains("100% &amp; portable"));
     assert!(!text.contains("--token"));
-    profile.run(&["--disable-autostart"]);
-    profile.run(&["--disable-autostart"]);
+    profile.run(&["--autostart-disable"]);
+    profile.run(&["--autostart-disable"]);
     assert!(!entry.exists());
     #[cfg(target_os = "linux")]
     {

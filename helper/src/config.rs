@@ -81,9 +81,9 @@ Process actions:
       --status                Show process ID, server count and IPC slot.
 
 Autostart actions (Linux requires a systemd user session):
-      --enable-autostart      Run this executable at login. Repeat after moving
+      --autostart-enable      Run this executable at login. Repeat after moving
                               it to replace the previous path.
-      --disable-autostart     Remove the login entry and keep running.
+      --autostart-disable     Remove the login entry and keep running.
       --autostart-status      Check the login entry for the current user.
 
 Proton and Wine (Linux):
@@ -107,7 +107,7 @@ Environment:
 
 Examples:
   sharkord-rpc-helper --server https://chat.example.com --token YOUR_TOKEN
-  sharkord-rpc-helper --enable-autostart
+  sharkord-rpc-helper --autostart-enable
   sharkord-rpc-helper --status
 
 Changing a linked server restarts a running helper. Some games need to be
@@ -246,8 +246,8 @@ fn parse(args: Vec<String>, env: Result<Option<ServerLink>, String>) -> Result<C
                     "--stop" => Command::Stop,
                     "--restart" => Command::Restart,
                     "--status" => Command::Status,
-                    "--enable-autostart" => Command::EnableAutostart,
-                    "--disable-autostart" => Command::DisableAutostart,
+                    "--autostart-enable" => Command::EnableAutostart,
+                    "--autostart-disable" => Command::DisableAutostart,
                     "--autostart-status" => Command::AutostartStatus,
                     _ => {
                         return Err(format!(

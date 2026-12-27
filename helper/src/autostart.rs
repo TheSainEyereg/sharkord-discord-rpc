@@ -46,7 +46,7 @@ pub fn status() -> io::Result<()> {
     let enabled = match fs::read_to_string(entry()?) {
         Ok(text) => {
             if text != contents(&env::current_exe()?.to_string_lossy()) {
-                println!("Autostart entry differs. Run --enable-autostart to use this executable.");
+                println!("Autostart entry differs. Run --autostart-enable to use this executable.");
                 return Ok(());
             }
             true

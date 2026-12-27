@@ -26,7 +26,7 @@ The package is in `dist/`. To build straight into a test server's plugins direct
 
 On the computer where you play, download the portable helper from a [release tagged `helper-<version>`](https://github.com/TheSainEyereg/sharkord-discord-rpc/releases). Pick the build for your operating system and follow the [setup and pairing instructions](helper/README.md#download).
 
-To [start the helper at login](helper/README.md#start-at-login), run `sharkord-rpc-helper --enable-autostart` from its permanent location.
+To [start the helper at login](helper/README.md#start-at-login), run `sharkord-rpc-helper --autostart-enable` from its permanent location.
 
 ### Build from source
 

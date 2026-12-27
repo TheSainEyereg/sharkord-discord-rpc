@@ -69,13 +69,13 @@ pub(super) fn disable() -> io::Result<()> {
 pub(super) fn enabled() -> io::Result<bool> {
     let unit = unit_path()?;
     if super::entry()?.try_exists()? {
-        println!("Legacy desktop entry found. Run --enable-autostart to switch to systemd.");
+        println!("Legacy desktop entry found. Run --autostart-enable to switch to systemd.");
     }
     if !unit.try_exists()? || systemctl(&["is-enabled", UNIT])? != "enabled" {
         return Ok(false);
     }
     if fs::read_to_string(unit)? != contents(&env::current_exe()?.to_string_lossy()) {
-        println!("Autostart entry differs. Run --enable-autostart to use this executable.");
+        println!("Autostart entry differs. Run --autostart-enable to use this executable.");
     }
     Ok(true)
 }
