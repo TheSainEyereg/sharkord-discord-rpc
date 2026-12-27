@@ -382,6 +382,7 @@ test("helper diagnostics ignore client builds supplied by helpers and expire wit
 		expect(snapshot.serverBuild.version).toMatch(/^\d+\.\d+\.\d+/);
 		expect(snapshot.connections).toEqual([{
 			route: "direct",
+			activityCount: 0,
 			userId: 7,
 			helperVersion: "0.1.2",
 			clientBuild: undefined,
@@ -906,11 +907,18 @@ test("client snapshots survive tab handoff and expire independently of direct an
 		const laptop = crypto.randomUUID();
 		const a = await open(laptop);
 		const b = await open(laptop);
-		const desktop = await open(crypto.randomUUID());
+		const desktopId = crypto.randomUUID();
+		const desktop = await open(desktopId);
 
 		expect(await a.sync(1, [game], 8)).toEqual({ accepted: false });
 		expect(await a.sync(1, [game])).toEqual({ accepted: true });
 		await b.sync(2);
+		expect(await list()).toMatchObject([
+			{ route: "client", helperId: laptop, tabId: a.tabId, publishing: true, activityCount: 1, heartbeatMs: 10_000 },
+			{ route: "client", helperId: laptop, tabId: b.tabId, publishing: false, activityCount: 0, heartbeatMs: 10_000 },
+			{ route: "client", helperId: desktopId, tabId: desktop.tabId }
+		].sort((a, b) =>
+			(a.helperId ?? "").localeCompare(b.helperId ?? "")));
 		await desktop.sync(1, [game]);
 		expect((await list()).filter((row) =>
 			row.publishing)).toHaveLength(2);

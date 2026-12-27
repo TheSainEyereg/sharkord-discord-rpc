@@ -67,13 +67,16 @@ export function HelperConnections() {
 									<span>Last seen</span>
 								</div>
 								<ul className="divide-y divide-border">
-									{data.connections.map(({ userId, route, helperVersion, clientBuild, seenAt }) => {
+									{data.connections.map(({ userId, route, helperVersion, clientBuild, seenAt, helperId, tabId, publishing, activityCount, heartbeatMs }) => {
 										const age = Math.max(0, data.serverTime - seenAt);
 										const seconds = Math.floor(age / 1000);
-										const overdue = age > data.heartbeatMs;
+										const overdue = age > (heartbeatMs ?? data.heartbeatMs);
 										const lastSeen = contactTime.format(seenAt);
 
 										const direct = route === "direct";
+										const role = direct ? "Direct" : publishing ? "Publishing" : "Standby";
+										const count = activityCount === 1 ? "1 activity" : `${activityCount ?? 0} activities`;
+										const status = publishing || direct ? `${role} · ${count}` : role;
 										const mismatch = !matchesServerBuild(clientBuild, data.serverBuild);
 
 										const version = formatBuild(clientBuild);
@@ -83,7 +86,7 @@ export function HelperConnections() {
 										const label = `${member} (${userId})`;
 
 										return (
-											<li key={userId} className="grid items-center gap-3 py-2 text-sm" style={columns}>
+											<li key={`${userId}-${helperId}-${tabId}`} className="grid items-center gap-x-3 gap-y-1 py-2 text-sm" style={columns}>
 												<Button
 													variant="link"
 													size="sm"
@@ -113,6 +116,15 @@ export function HelperConnections() {
 													{seconds}
 													s ago
 												</span>
+												<span className="truncate text-xs text-muted-foreground" title={status}>{status}</span>
+												<span className="truncate text-xs text-muted-foreground" title={helperId}>
+													{helperId && `ID ${helperId.slice(0, 8)}`}
+												</span>
+												{tabId && (
+													<span className="truncate text-xs text-muted-foreground" title={tabId}>
+														{`Tab ${tabId.slice(0, 8)}`}
+													</span>
+												)}
 											</li>
 										);
 									})}

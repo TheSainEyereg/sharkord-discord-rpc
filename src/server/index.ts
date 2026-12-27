@@ -635,14 +635,16 @@ async function onLoad(ctx: TPluginCtx) {
 				if (live.seenAt >= cutoff)
 					connections.push({
 						route: "direct",
-						userId,
+						userId, helperId: live.helperId, activityCount: live.activities.length,
 						helperVersion: live.helperVersion,
 						clientBuild: browserBuilds.get(userId),
 						seenAt: live.contactAt ?? live.seenAt
 					});
 
 			connections.sort((a, b) =>
-				a.userId - b.userId);
+				a.userId - b.userId
+				|| (a.helperId ?? "").localeCompare(b.helperId ?? "")
+				|| Number(!!b.publishing) - Number(!!a.publishing));
 
 			return { connections, serverBuild: { version: pluginBuild.version, revision: readRevision(pluginBuild.revision) }, serverTime, heartbeatMs: HEARTBEAT_INTERVAL_MS };
 		}

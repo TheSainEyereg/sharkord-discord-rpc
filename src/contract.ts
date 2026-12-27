@@ -140,6 +140,7 @@ type THelperConnection = {
 	tabId?: string;
 	publishing?: boolean;
 	activityCount?: number;
+	heartbeatMs?: number;
 	route: "direct" | "client";
 	userId: number;
 	helperVersion?: string;

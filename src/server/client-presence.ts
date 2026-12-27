@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { parsePresenceUpdate } from "../activity";
 import type { TActivity, TClientLink, TClientSnapshot, THelperConnections } from "../contract";
 
-const TIMEOUT = 30_000;
+const HEARTBEAT = 10_000;
+const TIMEOUT = 3 * HEARTBEAT;
 const HANDOFF = 3000;
 const accounts = new Map<number, Map<string, Source>>();
 
@@ -178,7 +179,7 @@ export function clientConnections(now: number) {
 
 				connections.push({
 					userId, route: "client", helperId: tab.helperId, tabId: tab.tabId, publishing,
-					activityCount: publishing ? source.activities.length : 0,
+					heartbeatMs: HEARTBEAT, activityCount: publishing ? source.activities.length : 0,
 					helperVersion: tab.helperVersion, clientBuild: tab.clientBuild, seenAt: tab.seenAt
 				});
 			}
