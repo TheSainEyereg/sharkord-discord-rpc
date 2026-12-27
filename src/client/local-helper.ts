@@ -1,95 +1,10 @@
 import { useEffect, useState } from "react";
+import { discover, openHelper, receive, validCode, type LocalSocket } from "./helper-socket";
 import { watchHelperAccess, type HelperAccess } from "./helper-permission";
 import { useClientEvent } from "@sharkord/plugin-sdk/client";
 
 const ports = [16460, 16461, 16462, 16463, 16464];
 let lastPort: number | undefined;
-
-type LocalMessage = {
-	version?: number;
-	challenge?: string;
-	type?: string;
-	helperVersion?: string;
-	proof?: string;
-	publicKey?: string;
-};
-
-function receive(socket: WebSocket, signal: AbortSignal, wait = 1200) {
-	return new Promise<LocalMessage>((resolve, reject) => {
-		const deadline = AbortSignal.any([signal, AbortSignal.timeout(wait)]);
-
-		function finish() {
-			socket.removeEventListener("message", message);
-			socket.removeEventListener("close", closed);
-			socket.removeEventListener("error", closed);
-			deadline.removeEventListener("abort", closed);
-		}
-
-		function closed() {
-			finish();
-			reject(new Error("Local helper did not respond"));
-		}
-
-		function message(event: MessageEvent) {
-			finish();
-
-			try {
-				resolve(JSON.parse(event.data));
-			} catch (error) {
-				reject(error);
-			}
-		}
-
-		socket.addEventListener("message", message);
-		socket.addEventListener("close", closed);
-		socket.addEventListener("error", closed);
-		deadline.addEventListener("abort", closed, { once: true });
-
-		if (deadline.aborted || socket.readyState >= WebSocket.CLOSING)
-			closed();
-	});
-}
-
-type LocalSocket = { socket: WebSocket; challenge: string; port: number };
-
-async function openHelper(port: number, signal: AbortSignal, wait?: number): Promise<LocalSocket | undefined> {
-	signal.throwIfAborted();
-
-	let socket: WebSocket | undefined;
-
-	try {
-		socket = new WebSocket(`ws://127.0.0.1:${port}/sharkord-rpc/v1`);
-
-		const hello = await receive(socket, signal, wait);
-
-		if (hello.version === 1 && validCode(hello.challenge))
-			return { socket, challenge: hello.challenge, port };
-	} catch {
-		// This port may be free, blocked or in use by another application.
-	}
-
-	socket?.close();
-
-	return undefined;
-}
-
-async function* discover(signal: AbortSignal): AsyncGenerator<LocalSocket> {
-	const order = lastPort === undefined
-		? ports
-		: [lastPort, ...ports.filter((port) =>
-			port !== lastPort)];
-
-	for (const port of order) {
-		const local = await openHelper(port, signal);
-
-		if (local)
-			try {
-				yield local;
-			} finally {
-				local.socket.close();
-			}
-	}
-}
 
 const bytes = (value: string) =>
 	new TextEncoder().encode(value);
@@ -101,10 +16,6 @@ const hex = (value: ArrayBuffer | Uint8Array) =>
 const fromHex = (value: string) =>
 	Uint8Array.from(value.match(/../g) ?? [], (byte) =>
 		Number.parseInt(byte, 16));
-
-function validCode(value: unknown): value is string {
-	return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
-}
 
 function hmac(key: Uint8Array<ArrayBuffer>) {
 	return crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
@@ -345,68 +256,79 @@ export function useLocalHelperPresence(userId?: number, token?: string) {
 
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let socket: WebSocket | undefined;
-		let delay = 1000;
+		let delay = 250;
+		let reached = false;
 
-		async function connect() {
-			let reached = false;
+		async function authenticate(local: LocalSocket, attempt: AbortSignal) {
+			reached = true;
 
-			try {
-				for await (const local of discover(signal)) {
-					socket = local.socket;
-					signal.throwIfAborted();
-					reached = true;
-					setHelperReachable(true);
+			if (!credential || !globalThis.crypto?.subtle)
+				return true;
 
-					if (!credential || !globalThis.crypto?.subtle) {
-						delay = 30_000;
+			const key = await hmac(bytes(credential));
+			const message = bytes(`presence:${window.location.origin}:${userId}:${local.challenge}`);
+			const proof = hex(await crypto.subtle.sign("HMAC", key, message));
 
-						return;
-					}
+			attempt.throwIfAborted();
 
-					try {
-						const key = await hmac(bytes(credential));
+			const reply = await exchange(local.socket, { type: "presence", userId: String(userId), proof }, attempt);
 
-						const proof = hex(await crypto.subtle.sign("HMAC", key, bytes(
-							`presence:${window.location.origin}:${userId}:${local.challenge}`
-						)));
-
-						signal.throwIfAborted();
-
-						const reply = await exchange(socket, { type: "presence", userId: String(userId), proof }, signal);
-
-						if (reply.type !== "connected")
-							continue;
-					} catch {
-						continue;
-					}
-
-					lastPort = local.port;
-					delay = 1000;
-					await waitForClose(socket, signal);
-
-					if (!signal.aborted)
-						setHelperReachable(false);
-
-					return;
-				}
-
-				if (!reached && !signal.aborted)
-					setHelperReachable(false);
-			} catch {
-				// Closing the page or changing accounts cancels discovery.
-			} finally {
-				socket?.close();
-
-				if (!signal.aborted) {
-					timer = setTimeout(connect, delay);
-					delay = Math.min(delay * 2, 30_000);
-				}
-			}
+			return reply.type === "connected";
 		}
 
+		async function connect() {
+			timer = undefined;
+			reached = false;
+
+			const local = await discover(ports, lastPort, signal, authenticate);
+
+			if (signal.aborted) {
+				local?.socket.close();
+
+				return;
+			}
+
+			setHelperReachable(reached);
+
+			if (!local) {
+				timer = setTimeout(connect, delay);
+				delay = Math.min(delay * 2, 2000);
+
+				return;
+			}
+
+			lastPort = local.port;
+			socket = local.socket;
+
+			if (!credential || !globalThis.crypto?.subtle) {
+				socket.close();
+				timer = setTimeout(connect, 5000);
+
+				return;
+			}
+
+			delay = 250;
+			await waitForClose(socket, signal);
+
+			if (!signal.aborted)
+				void connect();
+		}
+
+		function retryNow() {
+			if (timer === undefined || document.hidden)
+				return;
+
+			clearTimeout(timer);
+			void connect();
+		}
+
+		window.addEventListener("focus", retryNow);
+		document.addEventListener("visibilitychange", retryNow);
 		void connect();
 
 		return () => {
+			window.removeEventListener("focus", retryNow);
+			document.removeEventListener("visibilitychange", retryNow);
 			controller.abort();
 			socket?.close();
 			clearTimeout(timer);
