@@ -3,6 +3,9 @@ use std::{env, io};
 #[cfg(unix)]
 use std::{fs, path::PathBuf};
 
+#[cfg(target_os = "linux")]
+mod systemd;
+
 pub fn enable() -> io::Result<()> {
     let exe = env::current_exe()?;
     let path = exe
@@ -14,14 +17,10 @@ pub fn enable() -> io::Result<()> {
         ));
     }
 
-    #[cfg(unix)]
-    {
-        let file = entry()?;
-        fs::create_dir_all(file.parent().unwrap())?;
-        let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, contents(path))?;
-        fs::rename(tmp, file)?;
-    }
+    #[cfg(target_os = "linux")]
+    systemd::enable(path)?;
+    #[cfg(all(unix, not(target_os = "linux")))]
+    write_entry(&entry()?, contents(path))?;
     #[cfg(windows)]
     windows::register(path)?;
 
@@ -30,11 +29,10 @@ pub fn enable() -> io::Result<()> {
 }
 
 pub fn disable() -> io::Result<()> {
-    #[cfg(unix)]
-    match fs::remove_file(entry()?) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
+    #[cfg(target_os = "linux")]
+    systemd::disable()?;
+    #[cfg(all(unix, not(target_os = "linux")))]
+    remove_entry(&entry()?)?;
     #[cfg(windows)]
     windows::remove()?;
     println!("Autostart disabled");
@@ -42,7 +40,9 @@ pub fn disable() -> io::Result<()> {
 }
 
 pub fn status() -> io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    let enabled = systemd::enabled()?;
+    #[cfg(all(unix, not(target_os = "linux")))]
     let enabled = match fs::read_to_string(entry()?) {
         Ok(text) => {
             if text != contents(&env::current_exe()?.to_string_lossy()) {
@@ -64,28 +64,47 @@ pub fn status() -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn entry() -> io::Result<PathBuf> {
-    let home = || {
-        env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other("HOME is not set"))
-    };
-    #[cfg(target_os = "macos")]
-    return Ok(
-        home()?.join("Library/LaunchAgents/com.github.thesaineyereg.sharkord-rpc-helper.plist")
-    );
+fn write_entry(file: &std::path::Path, text: String) -> io::Result<()> {
+    fs::create_dir_all(file.parent().unwrap())?;
+    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, text)?;
+    fs::rename(tmp, file)
+}
 
-    #[cfg(not(target_os = "macos"))]
-    {
-        let base = match env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
-            Some(dir) if dir.is_absolute() => dir,
-            _ => home()?.join(".config"),
-        };
-        Ok(base.join("autostart/sharkord-rpc-helper.desktop"))
+#[cfg(unix)]
+fn remove_entry(file: &std::path::Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+fn home() -> io::Result<PathBuf> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("HOME is not set"))
+}
+
+#[cfg(target_os = "macos")]
+fn entry() -> io::Result<PathBuf> {
+    Ok(home()?.join("Library/LaunchAgents/com.github.thesaineyereg.sharkord-rpc-helper.plist"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn config_home() -> io::Result<PathBuf> {
+    match env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+        Some(dir) if dir.is_absolute() => Ok(dir),
+        _ => Ok(home()?.join(".config")),
     }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+fn entry() -> io::Result<PathBuf> {
+    Ok(config_home()?.join("autostart/sharkord-rpc-helper.desktop"))
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 fn contents(path: &str) -> String {
     // Desktop entries unescape the value before parsing the quoted Exec argument.
     let mut quoted = String::new();

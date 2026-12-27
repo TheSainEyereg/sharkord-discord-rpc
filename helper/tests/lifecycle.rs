@@ -23,6 +23,10 @@ impl Profile {
             .env_remove("SHARKORD_RPC_SERVER")
             .env_remove("SHARKORD_RPC_ALLOW_OFFLINE")
             .env_remove("SHARKORD_RPC_TOKEN");
+        #[cfg(target_os = "linux")]
+        if self.0.join("systemctl").exists() {
+            cmd.env("PATH", &self.0);
+        }
         cmd
     }
 
@@ -121,9 +125,84 @@ fn pairing_command_starts_an_unlinked_helper_without_printing_the_code() {
     assert_eq!(status, profile.run(&["--status"]));
 }
 
+#[cfg(target_os = "linux")]
+fn mock_systemctl(profile: &Profile) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = profile.0.join("systemctl");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+echo "$*" >> "$HOME/calls"
+case "$*" in
+    "--user show --property=Version") echo Version=256 ;;
+    "--user enable sharkord-rpc-helper.service")
+        if [ -f "$HOME/fail" ]; then echo "enable failed" >&2; exit 1; fi
+        echo enabled > "$HOME/state" ;;
+    "--user disable sharkord-rpc-helper.service") echo disabled > "$HOME/state" ;;
+    "--user is-enabled sharkord-rpc-helper.service")
+        read -r state < "$HOME/state"
+        echo "$state"
+        [ "$state" = enabled ] ;;
+    "--user daemon-reload") ;;
+    *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn autostart_requires_systemd_without_falling_back_to_xdg() {
+    let profile = Profile::new("no-systemd");
+    for action in [
+        "--enable-autostart",
+        "--disable-autostart",
+        "--autostart-status",
+    ] {
+        let output = profile
+            .command(HELPER)
+            .env("PATH", &profile.0)
+            .arg(action)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("systemd user manager"));
+    }
+    assert!(!profile.0.join("systemd").exists());
+    assert!(!profile.0.join("autostart").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn migrate_desktop_entry_only_after_systemd_enables_the_unit() {
+    let profile = Profile::new("migrate");
+    mock_systemctl(&profile);
+    let desktop = profile.0.join("autostart/sharkord-rpc-helper.desktop");
+    fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+    fs::write(&desktop, "[Desktop Entry]").unwrap();
+    fs::write(profile.0.join("fail"), "").unwrap();
+    let output = profile
+        .command(HELPER)
+        .arg("--enable-autostart")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("enable failed"));
+    assert!(desktop.exists());
+    fs::remove_file(profile.0.join("fail")).unwrap();
+    profile.run(&["--enable-autostart"]);
+    assert!(!desktop.exists());
+    fs::write(profile.0.join("state"), "disabled\n").unwrap();
+    assert!(profile.run(&["--autostart-status"]).contains("disabled"));
+}
+
 #[test]
 fn autostart_follows_the_moved_binary_and_survives_stop() {
     let profile = Profile::new("login");
+    #[cfg(target_os = "linux")]
+    mock_systemctl(&profile);
     let moved = profile.0.join("New 100% & portable");
     fs::copy(HELPER, &moved).unwrap();
     profile.run(&["--enable-autostart"]);
@@ -137,7 +216,9 @@ fn autostart_follows_the_moved_binary_and_survives_stop() {
         .success());
     #[cfg(target_os = "macos")]
     let dir = profile.0.join("Library/LaunchAgents");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let dir = profile.0.join("systemd/user");
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let dir = profile.0.join("autostart");
     let files: Vec<_> = fs::read_dir(dir).unwrap().collect();
     assert_eq!(files.len(), 1);
@@ -152,4 +233,14 @@ fn autostart_follows_the_moved_binary_and_survives_stop() {
     profile.run(&["--disable-autostart"]);
     profile.run(&["--disable-autostart"]);
     assert!(!entry.exists());
+    #[cfg(target_os = "linux")]
+    {
+        assert!(entry.ends_with("sharkord-rpc-helper.service"));
+        assert!(text.contains("WantedBy=default.target"));
+        assert!(!text.contains("--start"));
+        let calls = fs::read_to_string(profile.0.join("calls")).unwrap();
+        assert!(calls.contains("--user disable sharkord-rpc-helper.service"));
+        assert!(calls.contains("--user daemon-reload"));
+        assert!(profile.run(&["--autostart-status"]).contains("disabled"));
+    }
 }

@@ -80,7 +80,7 @@ Process actions:
       --restart               Stop and start in the background.
       --status                Show process ID, server count and IPC slot.
 
-Autostart actions:
+Autostart actions (Linux requires a systemd user session):
       --enable-autostart      Run this executable at login. Repeat after moving
                               it to replace the previous path.
       --disable-autostart     Remove the login entry and keep running.
