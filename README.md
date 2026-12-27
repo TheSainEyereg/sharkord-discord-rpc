@@ -4,6 +4,9 @@ A Sharkord plugin and a local helper for Discord-style Rich Presence. Games on y
 
 Target: Sharkord v0.0.35 (SDK v3).
 
+> [!WARNING]
+> A substantial portion of the code and all the tests in this project were written by LLMs. I try to review the code in my personal GitHub projects, not straight-up "vibe code" them, but I may have missed something here
+
 ## Plugin
 
 Download `sharkord-rpc-<version>.tar.gz` from [Releases](https://github.com/TheSainEyereg/sharkord-discord-rpc/releases). Extract it into the server's plugins directory so that `sharkord-rpc/manifest.json` sits directly inside it. Enable plugins on the server, then enable Rich Presence. Members need the `USE_PLUGINS` permission.
