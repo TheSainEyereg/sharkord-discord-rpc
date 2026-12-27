@@ -405,6 +405,38 @@ test("helper diagnostics ignore client builds supplied by helpers and expire wit
 	}
 });
 
+test("legacy ureq helper requests count as version 0.1.0", async () => {
+	const mock = mockCtx();
+
+	mock.store.set(7, { helperToken: "test-token" });
+	await onLoad(mock.ctx as TPluginCtx);
+
+	try {
+		const list = async () =>
+			await mock.actions.get("getHelperConnections")!({ userId: 7 }) as THelperConnections;
+
+		const req = mockReq("test-token", JSON.stringify({ activities: [] }));
+
+		req.headers["user-agent"] = "ureq/3.6.0";
+		await mock.routes.get("POST /activity")!(req, mockRes().res, {});
+		expect((await list()).connections[0].helperVersion).toBe("0.1.0");
+
+		const other = mockReq("test-token", JSON.stringify({ activities: [] }));
+
+		other.headers["user-agent"] = "ureq/3.5.0";
+		await mock.routes.get("POST /activity")!(other, mockRes().res, {});
+		expect((await list()).connections[0].helperVersion).toBe("0.1.0");
+
+		const named = mockReq("test-token", "");
+
+		named.headers["user-agent"] = "sharkord-rpc-helper/0.1.1";
+		await mock.routes.get("POST /ping")!(named, mockRes().res, {});
+		expect((await list()).connections[0].helperVersion).toBe("0.1.1");
+	} finally {
+		onUnload();
+	}
+});
+
 test("only authenticated browser snapshots update the client build independently of helper presence", async () => {
 	const mock = mockCtx();
 

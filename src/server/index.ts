@@ -179,9 +179,14 @@ const logPresence = async (
 };
 
 function helperVersion(req: IncomingMessage) {
-	const version = /^sharkord-rpc-helper\/([^\s]+)$/.exec(req.headers["user-agent"] ?? "")?.[1];
+	const agent = req.headers["user-agent"] ?? "";
+	const version = /^sharkord-rpc-helper\/([^\s]+)$/.exec(agent)?.[1];
 
-	return version && validVersion(version) ? version : undefined;
+	if (version && validVersion(version))
+		return version;
+
+	// Helper 0.1.0 left ureq's default User-Agent and never sent its own version.
+	return agent === "ureq/3.6.0" ? "0.1.0" : undefined;
 }
 
 function liveActivities(userId: number, includeExpired = false) {
