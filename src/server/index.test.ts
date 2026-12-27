@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { expect, spyOn, test } from "bun:test";
@@ -21,6 +22,7 @@ const mockCtx = () => {
 	const pushes: unknown[] = [];
 	const privatePushes: { userId: number; data: unknown }[] = [];
 	let enabled = false;
+	let leave: ((event: { userId: number }) => void) | undefined;
 	let expire: () => void | Promise<void>;
 
 	const ctx = {
@@ -102,6 +104,15 @@ const mockCtx = () => {
 				return userId === 7 ? { id: 7, name: "Ada" } : undefined;
 			}
 		},
+		events: {
+			on(_name: "user:left", handler: (event: { userId: number }) => void) {
+				leave = handler;
+
+				return () => {
+					leave = undefined;
+				};
+			}
+		},
 		tasks: {
 			register(task: { executes: () => void | Promise<void> }) {
 				expire = task.executes;
@@ -130,6 +141,8 @@ const mockCtx = () => {
 		storage,
 		pushes,
 		privatePushes,
+		leave: (userId: number) =>
+			leave?.({ userId }),
 		expire: () =>
 			expire(),
 		enabled: () =>
@@ -369,6 +382,7 @@ test("helper diagnostics ignore client builds supplied by helpers and expire wit
 		expect(snapshot.serverBuild.version).toMatch(/^\d+\.\d+\.\d+/);
 		expect(snapshot.connections).toEqual([{
 			route: "direct",
+			activityCount: 0,
 			userId: 7,
 			helperVersion: "0.1.2",
 			clientBuild: undefined,
@@ -854,6 +868,161 @@ test("an older helper can approve a request for a guest using the client relay",
 		expect(await get({ userId: 7 }, join)).toEqual({});
 		expect(JSON.stringify(mock.privatePushes)).not.toContain("private");
 	} finally {
+		onUnload();
+	}
+});
+
+test("client snapshots survive tab handoff and expire independently of direct and other devices", async () => {
+	const mock = mockCtx();
+	const now = Date.now();
+	const clock = spyOn(Date, "now").mockReturnValue(now);
+
+	mock.store.set(7, { helperToken: "legacy" });
+	await onLoad(mock.ctx as TPluginCtx);
+
+	const pairingId = createHash("sha256").update("legacy").digest("hex");
+
+	const list = async () =>
+		(await mock.actions.get("getHelperConnections")!({ userId: 7 }) as THelperConnections).connections;
+
+	async function open(helperId: string, tabId = crypto.randomUUID()) {
+		const link = { helperId, tabId, pairingId, helperVersion: "0.2.0", clientBuild: { version: "0.2.0" } };
+		const { connectionId } = await mock.actions.get("openHelper")!({ userId: 7 }, link) as { connectionId: string };
+
+		return {
+			tabId,
+			sync: (sequence: number, activities?: unknown[], userId = 7) =>
+				mock.actions.get("syncHelper")!({ userId }, { connectionId, sequence, activities }),
+			close: () =>
+				mock.actions.get("closeHelper")!({ userId: 7 }, { connectionId })
+		};
+	}
+
+	const legacy = async () =>
+		mock.routes.get("POST /activity")!(mockReq("legacy", JSON.stringify({ activities: [{ name: "Legacy", created_at: 4 }] })), mockRes().res, {});
+
+	const game = { name: "Chess", application_id: "123", type: 0, created_at: 1, secrets: { join: "hidden" } };
+
+	try {
+		const laptop = crypto.randomUUID();
+		const a = await open(laptop);
+		const b = await open(laptop);
+		const desktopId = crypto.randomUUID();
+		const desktop = await open(desktopId);
+
+		expect(await a.sync(1, [game], 8)).toEqual({ accepted: false });
+		expect(await a.sync(1, [game])).toEqual({ accepted: true });
+		await b.sync(2);
+		expect(await list()).toMatchObject([
+			{ route: "client", helperId: laptop, tabId: a.tabId, publishing: true, activityCount: 1, heartbeatMs: 10_000 },
+			{ route: "client", helperId: laptop, tabId: b.tabId, publishing: false, activityCount: 0, heartbeatMs: 10_000 },
+			{ route: "client", helperId: desktopId, tabId: desktop.tabId }
+		].sort((a, b) =>
+			(a.helperId ?? "").localeCompare(b.helperId ?? "")));
+		await desktop.sync(1, [game]);
+		expect((await list()).filter((row) =>
+			row.publishing)).toHaveLength(2);
+		expect(mock.pushes).toHaveLength(2);
+		expect(JSON.stringify(mock.pushes)).not.toContain("hidden");
+
+		const latest = mock.pushes.at(-1) as { activities: { sourceId: string }[] };
+
+		expect(latest.activities).toHaveLength(2);
+		expect(latest.activities[0].sourceId).not.toBe(latest.activities[1].sourceId);
+		await b.sync(4, [game]);
+		expect(await a.sync(3, [])).toEqual({ accepted: false });
+		await a.close();
+		expect(mock.pushes).toHaveLength(2);
+		await b.sync(5, []);
+		expect(mock.pushes.at(-1)).toMatchObject({ activities: [{ name: "Chess" }] });
+
+		const replacement = await open(laptop, b.tabId);
+
+		await replacement.sync(6, [game]);
+		await b.close();
+		expect(await b.sync(7, [])).toEqual({ accepted: false });
+		await legacy();
+		expect((await list())).toHaveLength(3);
+		clock.mockReturnValue(now + 20_000);
+		await desktop.sync(2, [game]);
+		clock.mockReturnValue(now + 31_000);
+		await mock.expire();
+		expect((await list())).toHaveLength(2);
+		expect(mock.pushes.at(-1)).toMatchObject({ activities: [{ name: "Chess" }, { name: "Legacy" }] });
+		mock.leave(7);
+		expect(await list()).toHaveLength(0);
+		expect(mock.pushes.at(-1)).toEqual({ userId: 7, activities: [] });
+		expect(await desktop.sync(3, [game])).toEqual({ accepted: false });
+		await legacy();
+		expect(await list()).toHaveLength(0);
+		await mock.routes.get("GET /presence")!(mockReq(undefined, ""), mockRes().res, { userId: 7 });
+		await legacy();
+		expect(await list()).toHaveLength(1);
+
+		await mock.actions.get("unlinkHelper")!({ userId: 7 });
+		expect(await mock.actions.get("openHelper")!({ userId: 7 }, {
+			helperId: laptop, tabId: a.tabId, pairingId, helperVersion: "0.2.0", clientBuild: { version: "0.2.0" }
+		})).toEqual({ connectionId: null });
+		expect(await list()).toHaveLength(0);
+	} finally {
+		clock.mockRestore();
+		onUnload();
+	}
+});
+
+test("a closing publisher keeps its game through takeover and a reconnect replaces offline changes", async () => {
+	const mock = mockCtx();
+	const now = Date.now();
+	const clock = spyOn(Date, "now").mockReturnValue(now);
+	const user = { userId: 7 };
+
+	mock.store.set(7, { helperToken: "paired" });
+	await onLoad(mock.ctx as TPluginCtx);
+
+	const link = {
+		pairingId: createHash("sha256").update("paired").digest("hex"),
+		helperId: crypto.randomUUID(), helperVersion: "0.2.0", clientBuild: { version: "0.2.0" }
+	};
+
+	async function open() {
+		return await mock.actions.get("openHelper")!(user, { ...link, tabId: crypto.randomUUID() }) as { connectionId: string };
+	}
+
+	const publish = (tab: { connectionId: string }, sequence: number, name: string) =>
+		mock.actions.get("syncHelper")!(user, { ...tab, sequence, activities: [{ name, created_at: 4 }] });
+
+	try {
+		const first = await open();
+		const second = await open();
+
+		await publish(first, 1, "Chess");
+		await mock.actions.get("closeHelper")!(user, first);
+		clock.mockReturnValue(now + 1000);
+		await mock.expire();
+		expect(mock.pushes).toHaveLength(1);
+		await publish(second, 2, "Chess");
+		expect(mock.pushes).toHaveLength(1);
+		expect(await publish(first, 3, "Old")).toEqual({ accepted: false });
+		await mock.actions.get("closeHelper")!(user, second);
+		expect(mock.pushes.at(-1)).toEqual({ userId: 7, activities: [] });
+
+		const reconnected = await open();
+
+		await publish(reconnected, 4, "Go");
+		await mock.actions.get("closeHelper")!(user, second);
+		expect(mock.pushes).toHaveLength(3);
+		expect(mock.pushes.at(-1)).toMatchObject({ activities: [{ name: "Go" }] });
+
+		const frozen = await open();
+
+		await mock.actions.get("closeHelper")!(user, reconnected);
+		clock.mockReturnValue(now + 5000);
+		await mock.expire();
+		expect(mock.pushes.at(-1)).toEqual({ userId: 7, activities: [] });
+		await publish(frozen, 5, "Current");
+		expect(mock.pushes.at(-1)).toMatchObject({ activities: [{ name: "Current" }] });
+	} finally {
+		clock.mockRestore();
 		onUnload();
 	}
 });

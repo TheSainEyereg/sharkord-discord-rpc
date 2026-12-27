@@ -1,4 +1,5 @@
 pub(crate) mod events;
+pub(crate) mod publisher;
 
 use crate::worker::{lock, supervise};
 use std::collections::{HashMap, HashSet};
@@ -130,6 +131,14 @@ async fn sync_presence<F: Future<Output = Result<(), String>>>(
     let mut active = false;
     loop {
         let local = *clients.borrow_and_update();
+        if local.relays > 0 {
+            publishing(false);
+            active = false;
+            if clients.wait_for(|local| local.relays == 0).await.is_err() {
+                return;
+            }
+            continue;
+        }
         if local.count == 0 {
             if active {
                 let deadline = local
@@ -770,6 +779,7 @@ mod tests {
             tabs.send_replace(LocalClients {
                 count,
                 disconnected_at: (count == 0).then(tokio::time::Instant::now),
+                ..LocalClients::default()
             });
         };
         let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -796,6 +806,17 @@ mod tests {
 
         set_tabs(2);
         assert_eq!(received.recv().await.unwrap(), std::slice::from_ref(&game));
+        tabs.send_replace(LocalClients {
+            count: 2,
+            relays: 1,
+            publisher: Some(1),
+            ..LocalClients::default()
+        });
+        tokio::task::yield_now().await;
+        lock(&live).changed();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(received.try_recv().is_err());
+
         set_tabs(1);
         assert_eq!(received.recv().await.unwrap(), [game]);
 

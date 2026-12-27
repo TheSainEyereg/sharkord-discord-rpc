@@ -209,14 +209,26 @@ mod tests {
             .collect()
     }
 
-    async fn connect(live: Arc<Mutex<Live>>) -> WebSocketStream<TcpStream> {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let api = Api::new(&[ServerLink {
+    fn api() -> Api {
+        Api::new(&[ServerLink {
             server: "https://7@example.test".into(),
             token: "test-token".into(),
         }])
-        .unwrap();
+        .unwrap()
+    }
+
+    async fn connect(live: Arc<Mutex<Live>>) -> WebSocketStream<TcpStream> {
+        connect_tab(live, api(), false).await
+    }
+
+    async fn connect_tab(
+        live: Arc<Mutex<Live>>,
+        api: Api,
+        relay: bool,
+    ) -> WebSocketStream<TcpStream> {
+        let id = api.helper_id.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let stream = listener.accept().await.unwrap().0;
             crate::local::test_socket(stream, api, live).await;
@@ -236,18 +248,78 @@ mod tests {
         let proof = sign(&format!("presence:https://example.test:7:{challenge}"));
         send(
             &mut socket,
-            json!({"type":"presence","userId":"7","eventNonce":nonce,"proof":proof}),
+            json!({"type":"presence","userId":"7","eventNonce":nonce,"proof":proof,"relayPresence":relay}),
         )
         .await;
         let connected = receive(&mut socket).await;
-        assert_eq!(
-            connected["eventProof"],
-            sign(&format!(
-                "events:https://example.test:7:{challenge}:{nonce}"
-            ))
-        );
+        let mut response = format!("events:https://example.test:7:{challenge}:{nonce}");
+        if relay {
+            assert_eq!(connected["helperId"], id.as_str());
+            response.push(':');
+            response.push_str(&id);
+        }
+        assert_eq!(connected["eventProof"], sign(&response));
         send(&mut socket, json!({"type":"events"})).await;
         socket
+    }
+
+    #[tokio::test]
+    async fn only_the_publisher_gets_activity_and_game_subscriptions() {
+        tokio::time::timeout(Duration::from_secs(3), handoff())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_event_routes_pause_while_a_publisher_is_connected() {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let api = api();
+            let live = Arc::new(Mutex::new(Live::default()));
+            let mut legacy = connect_tab(live.clone(), api.clone(), false).await;
+            assert_eq!(receive(&mut legacy).await["type"], "subscriptions");
+            let mut publisher = connect_tab(live.clone(), api, true).await;
+            assert_eq!(receive(&mut legacy).await["subscriptions"], json!([]));
+            assert!(lock(&live).events.routes[&0].is_empty());
+            publisher.close(None).await.unwrap();
+            assert_eq!(receive(&mut legacy).await["type"], "subscriptions");
+            assert_eq!(lock(&live).events.routes[&0].len(), 1);
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn handoff() {
+        let api = api();
+        let live = Arc::new(Mutex::new(Live::default()));
+        let mut first = connect_tab(live.clone(), api.clone(), true).await;
+        let mut second = connect_tab(live.clone(), api.clone(), true).await;
+        let snapshot = receive(&mut first).await;
+        assert_eq!(snapshot["activities"], json!([]));
+        let standby = receive(&mut second).await;
+        assert!(standby.get("activities").is_none());
+        for (socket, frame) in [(&mut first, snapshot), (&mut second, standby)] {
+            send(
+                socket,
+                json!({"type":"snapshotAck","sequence":frame["sequence"]}),
+            )
+            .await;
+        }
+        assert_eq!(receive(&mut first).await["type"], "subscriptions");
+        assert_eq!(api.clients(0).borrow().relays, 2);
+        let game = json!({"name":"Chess"});
+        lock(&live).activities.insert(1, game.clone());
+        lock(&live).changed();
+        assert_eq!(receive(&mut first).await["activities"], json!([game]));
+        first.close(None).await.unwrap();
+        let takeover = receive(&mut second).await;
+        assert_eq!(takeover["activities"], json!([game]));
+        send(
+            &mut second,
+            json!({"type":"snapshotAck","sequence":takeover["sequence"]}),
+        )
+        .await;
+        assert_eq!(receive(&mut second).await["type"], "subscriptions");
+        assert_eq!(api.clients(0).borrow().relays, 1);
     }
 
     #[tokio::test]

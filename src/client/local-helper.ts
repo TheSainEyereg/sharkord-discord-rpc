@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { clientBuild, tabId } from "./client-build";
+import { startPresenceRelay } from "./presence-relay";
+import { useEffect, useRef, useState } from "react";
 import { discover, openHelper, receive, validCode, type LocalSocket } from "./helper-socket";
 import { watchHelperAccess, type HelperAccess } from "./helper-permission";
 import { createGameRelay } from "./game-relay";
@@ -249,10 +251,20 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 	const [connected, setConnected] = useState(true);
 	const [helperReachable, setHelperReachable] = useState<boolean>();
 
-	useClientEvent("connection:lost", () =>
-		setConnected(false));
-	useClientEvent("connection:restored", () =>
-		setConnected(true));
+	const activeRef = useRef<AbortController | null>(null);
+	const [generation, setGeneration] = useState(0);
+
+	useClientEvent("connection:lost", () => {
+		activeRef.current?.abort();
+		setConnected(false);
+		setRelay(undefined);
+		setHelperReachable(undefined);
+	});
+	useClientEvent("connection:restored", () => {
+		setConnected(true);
+		setGeneration((value) =>
+			value + 1);
+	});
 
 	useEffect(() => {
 		if (!connected || userId === undefined || access !== "granted")
@@ -261,6 +273,10 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 		const controller = new AbortController();
 		const { signal } = controller;
 		const credential = token;
+
+		activeRef.current = controller;
+
+		let presence: ReturnType<typeof startPresenceRelay> | undefined;
 
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let socket: WebSocket | undefined;
@@ -280,15 +296,21 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 			attempt.throwIfAborted();
 
 			const eventNonce = hex(crypto.getRandomValues(new Uint8Array(32)));
-			const reply = await exchange(local.socket, { type: "presence", userId: String(userId), proof, eventNonce }, attempt);
+			const reply = await exchange(local.socket, { type: "presence", userId: String(userId), proof, eventNonce, relayPresence: !!tabId }, attempt);
 
 			// Older helpers only authenticate the browser and keep using their direct event route.
 			if (reply.type !== "connected" || reply.eventProof === undefined)
 				return reply.type === "connected";
 
-			const response = bytes(`events:${window.location.origin}:${userId}:${local.challenge}:${eventNonce}`);
+			const suffix = reply.helperId ? `:${reply.helperId}` : "";
+			const response = bytes(`events:${window.location.origin}:${userId}:${local.challenge}:${eventNonce}${suffix}`);
 
 			local.gameEvents = validCode(reply.eventProof) && await crypto.subtle.verify("HMAC", key, fromHex(reply.eventProof), response);
+
+			if (local.gameEvents && reply.helperId) {
+				local.helperId = reply.helperId;
+				local.helperVersion = reply.helperVersion;
+			}
 
 			return local.gameEvents;
 		}
@@ -324,44 +346,104 @@ export function useLocalHelperPresence(sessions: TSessionNotice[], userId?: numb
 				return;
 			}
 
-			delay = 250;
+			const failed = new AbortController();
+			const lifetime = AbortSignal.any([signal, failed.signal]);
+			const { helperId, helperVersion } = local;
+
+			if (helperId && helperVersion && tabId)
+				presence = startPresenceRelay(socket, {
+					open: async () => {
+						const pairingId = hex(await crypto.subtle.digest("SHA-256", bytes(credential)));
+						const link = await callAction("openHelper", { tabId, helperId, helperVersion, clientBuild, pairingId });
+
+						if (!link.connectionId) {
+							signal.throwIfAborted();
+							controller.abort();
+							setHelperReachable(false);
+							setRelay(undefined);
+
+							throw new Error("Helper pairing revoked");
+						}
+
+						return { connectionId: link.connectionId };
+					},
+					sync: (snapshot) =>
+						callAction("syncHelper", snapshot),
+					close: (connectionId) =>
+						callAction("closeHelper", { connectionId })
+				}, () =>
+					failed.abort());
 
 			const events = local.gameEvents && socket.readyState === WebSocket.OPEN
 				? createGameRelay(socket, (request) =>
-					callAction("gameEvent", request), (answer) =>
-					callAction("answerActivity", answer))
+					callAction("gameEvent", { ...request, connectionId: presence?.connectionId }), (answer) =>
+					callAction("answerActivity", { ...answer, connectionId: presence?.connectionId }))
 				: undefined;
 
 			setRelay(events);
-			await waitForClose(socket, signal);
+			await waitForClose(socket, lifetime);
 			events?.stop();
+			presence?.stop();
+			presence = undefined;
+			socket.close();
 
 			if (!signal.aborted) {
 				setRelay(undefined);
-				void connect();
+
+				if (failed.signal.aborted) {
+					timer = setTimeout(connect, delay);
+					delay = Math.min(delay * 2, 2000);
+				} else {
+					delay = 250;
+					void connect();
+				}
 			}
 		}
 
+		function suspend() {
+			controller.abort();
+			presence?.stop();
+			socket?.close();
+			clearTimeout(timer);
+		}
+
+		function resume() {
+			if (signal.aborted)
+				setGeneration((value) =>
+					value + 1);
+			else
+				retryNow();
+		}
+
 		function retryNow() {
-			if (timer === undefined || document.hidden)
+			presence?.checkDeadline();
+
+			if (signal.aborted || timer === undefined || document.hidden)
 				return;
 
 			clearTimeout(timer);
 			void connect();
 		}
 
+		window.addEventListener("pagehide", suspend);
+		window.addEventListener("pageshow", resume);
+		document.addEventListener("freeze", suspend);
+		document.addEventListener("resume", resume);
 		window.addEventListener("focus", retryNow);
 		document.addEventListener("visibilitychange", retryNow);
 		void connect();
 
 		return () => {
+			window.removeEventListener("pagehide", suspend);
+			window.removeEventListener("pageshow", resume);
+			document.removeEventListener("freeze", suspend);
+			document.removeEventListener("resume", resume);
 			window.removeEventListener("focus", retryNow);
 			document.removeEventListener("visibilitychange", retryNow);
-			controller.abort();
-			socket?.close();
-			clearTimeout(timer);
+			suspend();
+			activeRef.current = null;
 		};
-	}, [connected, userId, token, access]);
+	}, [generation, connected, userId, token, access]);
 
 	return { ...permission, relay, connected: connected ? helperReachable : undefined };
 }

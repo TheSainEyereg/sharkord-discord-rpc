@@ -25,7 +25,7 @@ use crate::{
     api::{Api, LocalClients},
     config::{self, ServerLink},
     control::Control,
-    ipc::{events::Relay, Live},
+    ipc::{events::Relay, publisher::Publisher, Live},
 };
 
 const PORTS: std::ops::RangeInclusive<u16> = 16460..=16464;
@@ -57,6 +57,21 @@ fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
         .fill(&mut bytes)
         .map_err(|_| io::Error::other("random source unavailable"))?;
     Ok(bytes)
+}
+
+pub(crate) fn helper_id() -> io::Result<String> {
+    let mut bytes = random_bytes::<16>()?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let id = hex(&bytes);
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..]
+    ))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -205,6 +220,7 @@ fn tag_field<'a>(message: &'a Value, field: &str) -> Option<&'a str> {
 }
 
 struct Connected {
+    tab: Option<u64>,
     count: watch::Sender<LocalClients>,
     index: usize,
     token: String,
@@ -214,6 +230,12 @@ impl Drop for Connected {
     fn drop(&mut self) {
         self.count.send_modify(|clients| {
             clients.count -= 1;
+            if let Some(tab) = self.tab {
+                clients.relays -= 1;
+                if clients.publisher == Some(tab) {
+                    clients.publisher = None;
+                }
+            }
             if clients.count == 0 {
                 clients.disconnected_at = Some(tokio::time::Instant::now());
             }
@@ -288,6 +310,13 @@ async fn handle(
     }
     let proof = from_hex(tag_field(&request, "proof")?)?;
     let origin_url = Url::parse(&origin).ok()?;
+    let event_nonce = tag_field(&request, "eventNonce")
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()));
+    let tab = if event_nonce.is_some() && request["relayPresence"] == true {
+        Some(Publisher::next_id())
+    } else {
+        None
+    };
     let links = api.links();
     let mut registrations = Vec::new();
     for (index, link) in links.iter().enumerate() {
@@ -310,9 +339,14 @@ async fn handle(
             let count = api.clients(index);
             count.send_modify(|clients| {
                 clients.count += 1;
+                if let Some(id) = tab {
+                    clients.relays += 1;
+                    clients.publisher.get_or_insert(id);
+                }
                 clients.disconnected_at = None;
             });
             registrations.push(Connected {
+                tab,
                 count,
                 index,
                 token: link.token.clone(),
@@ -324,19 +358,29 @@ async fn handle(
     }
     let mut connected = json!({"type":"connected","helperVersion":env!("CARGO_PKG_VERSION")});
     let link = registrations.first()?;
-    let event_nonce = tag_field(&request, "eventNonce")
-        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()));
     if let Some(value) = event_nonce {
         let key = hmac::Key::new(hmac::HMAC_SHA256, link.token.as_bytes());
-        let signed = hmac::sign(
-            &key,
-            format!("events:{origin}:{account}:{challenge}:{value}").as_bytes(),
-        );
+        let mut response = format!("events:{origin}:{account}:{challenge}:{value}");
+        if tab.is_some() {
+            connected["helperId"] = json!(api.helper_id.as_str());
+            response.push(':');
+            response.push_str(&api.helper_id);
+        }
+        let signed = hmac::sign(&key, response.as_bytes());
         connected["eventProof"] = json!(hex(signed.as_ref()));
     }
     send(&mut socket, connected).await?;
     let mut relay: Option<Relay> = None;
+    let mut publisher = None;
+    if let Some(tab) = tab {
+        if read_json(&mut socket).await?["type"] != "events" {
+            return None;
+        }
+        publisher = Some(Publisher::new(tab, link.count.clone(), live.clone()));
+    }
 
+    let mut roles = link.count.subscribe();
+    let mut legacy_events = false;
     // WebSocket ping/pong is handled by the browser even when its JS timers slow down.
     let mut ping = interval(Duration::from_secs(15));
     let mut waiting = false;
@@ -351,6 +395,18 @@ async fn handle(
                 waiting = true;
                 timeout(Duration::from_secs(5), socket.send(Message::Ping(nonce.to_vec().into()))).await.ok()?.ok()?;
             }
+            _ = roles.changed(), if legacy_events => {
+                let link = registrations.first()?;
+                let active = roles.borrow_and_update().relays == 0;
+                if active && relay.is_none() {
+                    relay = Some(Relay::new(link.index, live.clone()));
+                } else if !active && relay.take().is_some() {
+                    send(&mut socket, json!({"type":"subscriptions","subscriptions":[]})).await?;
+                }
+            }
+            snapshot = async { publisher.as_mut()?.next().await }, if publisher.is_some() => {
+                send(&mut socket, snapshot?).await?;
+            }
             outgoing = async { relay.as_mut()?.next().await }, if relay.is_some() => {
                 send(&mut socket, outgoing?).await?;
             }
@@ -362,7 +418,17 @@ async fn handle(
                         break;
                     }
                     match message["type"].as_str()? {
-                        "events" if relay.is_none() => relay = Some(Relay::new(link.index, live.clone())),
+                        "snapshotAck" => {
+                            let active = publisher.as_mut()?.acknowledge(message["sequence"].as_u64()?);
+                            if active && relay.is_none() {
+                                relay = Some(Relay::new(link.index, live.clone()));
+                            }
+                        }
+                        "events" if publisher.is_none() && !legacy_events => {
+                            legacy_events = true;
+                            roles.mark_changed();
+                        }
+                        "command" | "answerResult" if legacy_events && relay.is_none() => continue,
                         "command" => {
                             let ack = relay.as_ref()?.deliver(&message["command"]).await?;
                             send(&mut socket, ack).await?;

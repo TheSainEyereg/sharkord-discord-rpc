@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { pluginBuild } from "../build-info";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
@@ -18,6 +18,10 @@ import {
 import { serveArtwork, stopArtwork } from "./artwork";
 import { releaseLinks } from "./releases";
 import { bearerToken, readBody, sendJson } from "./http";
+import {
+	clearTabs, clientActivities, clientConnections, clientUsers, closeTab, expireTabs, hasPublisher,
+	openTab, readRevision, syncTab, validId, validVersion
+} from "./client-presence";
 import { answerActivity, cancelSessions, enterActivity, expireSessions, gameEvent, notices, pollEvents } from "./sessions";
 
 const HEARTBEAT_MS = 45_000;
@@ -73,6 +77,9 @@ export type TPluginCtx = {
 		list(): Promise<{ id: number; name: string }[]>;
 		get(userId: number): Promise<{ id: number; name: string } | undefined>;
 	};
+	events: {
+		on(name: "user:left", listener: (event: { userId: number }) => void): () => void;
+	};
 	tasks: {
 		register(task: {
 			name: string;
@@ -87,6 +94,7 @@ export type TPluginCtx = {
 };
 
 type TLivePresence = {
+	helperId?: string;
 	activities: TActivity[];
 	seenAt: number;
 	contactAt?: number;
@@ -97,6 +105,9 @@ const tokens = new Map<string, number>();
 const presence = new Map<number, TLivePresence>();
 const browserBuilds = new Map<number, TPluginBuild>();
 let discordApi = parseSettings(undefined);
+let stopLeave: (() => void) | undefined;
+const offline = new Set<number>();
+const pairingIds = new Map<number, string>();
 let stopExpiry: (() => void) | undefined;
 
 const newToken = () =>
@@ -106,18 +117,22 @@ const rememberToken = (userId: number, token: string | undefined, previous?: str
 	if (previous)
 		tokens.delete(previous);
 
-	if (token)
+	if (token) {
 		tokens.set(token, userId);
+		pairingIds.set(userId, createHash("sha256").update(token).digest("hex"));
+	} else
+		pairingIds.delete(userId);
 };
 
 const loadTokens = async (ctx: TPluginCtx) => {
 	tokens.clear();
+	pairingIds.clear();
 
 	for (const user of await ctx.users.list()) {
 		const data = await ctx.userData.get(user.id);
 
 		if (data.helperToken)
-			tokens.set(data.helperToken, user.id);
+			rememberToken(user.id, data.helperToken);
 	}
 };
 
@@ -163,27 +178,56 @@ const logPresence = async (
 	ctx.logger.log(`activity from ${who}: ${activitySummary(activities)}`);
 };
 
-const validVersion = (value: string) =>
-	value.length <= 64 && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(value);
-
 function helperVersion(req: IncomingMessage) {
 	const version = /^sharkord-rpc-helper\/([^\s]+)$/.exec(req.headers["user-agent"] ?? "")?.[1];
 
 	return version && validVersion(version) ? version : undefined;
 }
 
-function readRevision(value: string | null) {
-	return value && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
+function liveActivities(userId: number, includeExpired = false) {
+	const direct = presence.get(userId);
+	const relayed = clientActivities(userId, includeExpired);
+
+	if (!direct || (!includeExpired && direct.seenAt < Date.now() - HEARTBEAT_MS))
+		return relayed;
+
+	return relayed ? [...relayed, ...direct.activities] : direct.activities;
 }
 
-const recordHeartbeat = (ctx: TPluginCtx, req: IncomingMessage, userId: number, activities: TActivity[]) => {
-	const connected = liveActivities(userId) !== undefined;
+function presenceChanged(ctx: TPluginCtx, userId: number, previous?: TActivity[]) {
+	const current = liveActivities(userId, true);
 
-	presence.set(userId, { activities, seenAt: Date.now(), helperVersion: helperVersion(req) ?? presence.get(userId)?.helperVersion });
+	if (Boolean(previous) !== Boolean(current)) {
+		ctx.push.toUser(userId, { helperConnected: Boolean(current) });
 
-	if (!connected)
-		ctx.push.toUser(userId, { helperConnected: true });
-};
+		if (!current)
+			cancelSessions(userId, ctx.push.toUser);
+	}
+
+	if (!isDeepStrictEqual(previous ?? [], current ?? [])) {
+		expireSessions(liveActivities, ctx.push.toUser);
+		publish(ctx, userId, current ?? []);
+
+		return logPresence(ctx, userId, current ?? []).catch(() =>
+			ctx.logger.error("Could not log activity change"));
+	}
+}
+
+function recordHeartbeat(ctx: TPluginCtx, req: IncomingMessage, userId: number, activities: TActivity[]) {
+	const helperId = req.headers["x-rpc-helper-id"];
+
+	if (offline.has(userId) || (validId(helperId) && hasPublisher(userId, helperId)))
+		return;
+
+	const before = liveActivities(userId, true);
+
+	presence.set(userId, {
+		activities, seenAt: Date.now(), helperVersion: helperVersion(req) ?? presence.get(userId)?.helperVersion,
+		helperId: validId(helperId) ? helperId : undefined
+	});
+
+	return presenceChanged(ctx, userId, before);
+}
 
 function recordContact(req: IncomingMessage, userId: number) {
 	const live = presence.get(userId);
@@ -195,18 +239,15 @@ function recordContact(req: IncomingMessage, userId: number) {
 }
 
 const disconnectHelper = (ctx: TPluginCtx, userId: number) => {
-	cancelSessions(userId, ctx.push.toUser);
+	const before = liveActivities(userId, true);
 
-	const live = presence.get(userId);
-
-	if (!live)
-		return;
-
+	clearTabs(userId);
 	presence.delete(userId);
-	ctx.push.toUser(userId, { helperConnected: false });
 
-	if (live.activities.length)
-		publish(ctx, userId, []);
+	if (!before)
+		cancelSessions(userId, ctx.push.toUser);
+
+	void presenceChanged(ctx, userId, before);
 };
 
 const handleActivity = async (
@@ -240,24 +281,14 @@ const handleActivity = async (
 		return;
 	}
 
-	const previous = presence.get(userId);
+	if (userIdFor(req) !== userId) {
+		sendJson(res, 401, { error: "invalid helper token" });
 
-	recordHeartbeat(ctx, req, userId, activities);
-
-	if (!isDeepStrictEqual(previous?.activities ?? [], activities)) {
-		expireSessions(liveActivities, ctx.push.toUser);
-		publish(ctx, userId, activities);
-		await logPresence(ctx, userId, activities);
+		return;
 	}
 
+	await recordHeartbeat(ctx, req, userId, activities);
 	sendJson(res, 200, { activities });
-};
-
-const liveActivities = (userId: number) => {
-	const current = presence.get(userId);
-
-	if (current && current.seenAt >= Date.now() - HEARTBEAT_MS)
-		return current.activities;
 };
 
 const handleEvents = async (
@@ -345,14 +376,16 @@ const handlePresence = (
 	if (version && validVersion(version))
 		browserBuilds.set(viewerId, { version, revision: readRevision(query.get("revision")) });
 
-	const cutoff = Date.now() - HEARTBEAT_MS;
+	offline.delete(viewerId);
 
-	const users = [...presence.entries()].filter(([, live]) =>
-		live.seenAt >= cutoff).map(([userId, live]) =>
-		({
-			userId,
-			activities: publicActivities(userId, viewerId, live.activities)
-		}));
+	const users = [];
+
+	for (const userId of new Set([...presence.keys(), ...clientUsers()])) {
+		const activities = liveActivities(userId);
+
+		if (activities)
+			users.push({ userId, activities: publicActivities(userId, viewerId, activities) });
+	}
 
 	const sessions = notices(viewerId);
 
@@ -460,14 +493,14 @@ const expireStale = async (ctx: TPluginCtx) => {
 
 	const cutoff = Date.now() - HEARTBEAT_MS;
 
-	for (const [userId, live] of presence) {
-		if (live.seenAt >= cutoff)
-			continue;
+	for (const userId of new Set([...presence.keys(), ...clientUsers()])) {
+		const before = liveActivities(userId, true);
 
-		disconnectHelper(ctx, userId);
+		if ((presence.get(userId)?.seenAt ?? Infinity) < cutoff)
+			presence.delete(userId);
 
-		if (live.activities.length > 0)
-			await logPresence(ctx, userId, []);
+		expireTabs(userId);
+		void presenceChanged(ctx, userId, before);
 	}
 };
 
@@ -475,6 +508,62 @@ async function onLoad(ctx: TPluginCtx) {
 	ctx.ui.enable();
 	await loadTokens(ctx);
 	await loadDiscordApi(ctx);
+
+	stopLeave = ctx.events.on("user:left", ({ userId }) => {
+		offline.add(userId);
+		browserBuilds.delete(userId);
+		disconnectHelper(ctx, userId);
+	});
+
+	ctx.actions.register({
+		name: "openHelper",
+		logPayload: false,
+		async executes({ userId }, payload) {
+			// Other tabs can keep cached user data after unlinking or replacing a helper.
+			const pairingId = pairingIds.get(userId);
+
+			if (!pairingId || pairingId !== (payload as { pairingId?: string } | null)?.pairingId)
+				return { connectionId: null };
+
+			const before = liveActivities(userId, true);
+			const link = openTab(userId, payload);
+
+			void presenceChanged(ctx, userId, before);
+
+			return link;
+		}
+	});
+
+	ctx.actions.register({
+		name: "syncHelper",
+		logPayload: false,
+		async executes({ userId }, payload) {
+			const before = liveActivities(userId, true);
+			const accepted = syncTab(userId, payload);
+
+			if (accepted) {
+				const direct = presence.get(userId);
+
+				if (direct?.helperId && hasPublisher(userId, direct.helperId))
+					presence.delete(userId);
+
+				void presenceChanged(ctx, userId, before);
+			}
+
+			return { accepted };
+		}
+	});
+
+	ctx.actions.register({
+		name: "closeHelper",
+		logPayload: false,
+		async executes({ userId }, payload) {
+			const before = liveActivities(userId, true);
+
+			closeTab(userId, (payload as { connectionId: string } | null)?.connectionId ?? "");
+			void presenceChanged(ctx, userId, before);
+		}
+	});
 
 	ctx.actions.register({
 		name: "enterActivity",
@@ -540,20 +629,22 @@ async function onLoad(ctx: TPluginCtx) {
 		async executes() {
 			const serverTime = Date.now();
 			const cutoff = serverTime - HEARTBEAT_MS;
-			const connections: THelperConnections["connections"] = [];
+			const connections: THelperConnections["connections"] = clientConnections(serverTime);
 
 			for (const [userId, live] of presence)
 				if (live.seenAt >= cutoff)
 					connections.push({
 						route: "direct",
-						userId,
+						userId, helperId: live.helperId, activityCount: live.activities.length,
 						helperVersion: live.helperVersion,
 						clientBuild: browserBuilds.get(userId),
 						seenAt: live.contactAt ?? live.seenAt
 					});
 
 			connections.sort((a, b) =>
-				a.userId - b.userId);
+				a.userId - b.userId
+				|| (a.helperId ?? "").localeCompare(b.helperId ?? "")
+				|| Number(!!b.publishing) - Number(!!a.publishing));
 
 			return { connections, serverBuild: { version: pluginBuild.version, revision: readRevision(pluginBuild.revision) }, serverTime, heartbeatMs: HEARTBEAT_INTERVAL_MS };
 		}
@@ -633,7 +724,7 @@ async function onLoad(ctx: TPluginCtx) {
 
 	stopExpiry = ctx.tasks.register({
 		name: "expire-presence",
-		intervalMs: 15_000,
+		intervalMs: 1000,
 		executes: () =>
 			expireStale(ctx)
 	});
@@ -642,10 +733,15 @@ async function onLoad(ctx: TPluginCtx) {
 }
 
 function onUnload() {
+	stopLeave?.();
+	stopLeave = undefined;
+	clearTabs();
+	offline.clear();
 	stopExpiry?.();
 	stopExpiry = undefined;
 	cancelSessions();
 	tokens.clear();
+	pairingIds.clear();
 	presence.clear();
 	browserBuilds.clear();
 	discordApi = parseSettings(undefined);

@@ -135,7 +135,7 @@ export const Profile = ({ userId }: { userId: number }) =>
 
 // An application can publish multiple activities without a unique ID.
 function activityKey(activity: PublicActivity, position: number) {
-	return `${activity.application_id ?? activity.name}-${position}`;
+	return `${activity.sourceId ?? "direct"}-${activity.application_id ?? activity.name}-${position}`;
 }
 
 let sessions: TSessionNotice[] = [];
@@ -193,8 +193,8 @@ function content({ userId, kind }: Slot, ownUserId: number | undefined, helper: 
 				{cards}
 				{invites.length > 0 && (
 					<div className="rpc-invites grid gap-1.5">
-						{invites.map((activity) =>
-							<SessionButtons key={`${activity.application_id}-${activity.created_at}`} userId={userId} activity={activity} invite />)}
+						{invites.map((activity, index) =>
+							<SessionButtons key={activityKey(activity, index)} userId={userId} activity={activity} invite />)}
 					</div>
 				)}
 			</div>
@@ -385,11 +385,20 @@ export function Background() {
 	useClientEvent("connection:restored", refresh);
 
 	useEffect(() => {
+		function restorePage(event: PageTransitionEvent) {
+			if (event.persisted)
+				void refresh();
+		}
+
+		window.addEventListener("pageshow", restorePage);
+		document.addEventListener("resume", refresh);
 		redraw = renderSlots;
 		redraw();
 		void refresh();
 
 		return () => {
+			window.removeEventListener("pageshow", restorePage);
+			document.removeEventListener("resume", refresh);
 			redraw = undefined;
 			stop();
 			request = undefined;

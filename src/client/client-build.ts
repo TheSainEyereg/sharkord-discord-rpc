@@ -1,6 +1,8 @@
 import type { TPluginBuild } from "../contract";
 import { pluginBuild } from "../build-info";
 
+export const tabId = globalThis.crypto?.randomUUID?.();
+
 export const clientBuild = {
 	version: new URL(import.meta.url).searchParams.get("v") || pluginBuild.version,
 	revision: pluginBuild.revision
