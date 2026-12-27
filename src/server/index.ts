@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
+import { pluginBuild } from "../build-info";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import { activitySummary, parsePresenceUpdate, sessionActions, withoutSecrets } from "../activity";
-import type { TActivity, TDiscordApiSettings, TPublicPush, TPrivatePush, TSharkord, TUserData } from "../contract";
+import type { TActivity, TDiscordApiSettings, THelperConnections, TPluginBuild, TPublicPush, TPrivatePush, TSharkord, TUserData } from "../contract";
 import {
 	STORAGE_KEY,
 	allowRequest,
@@ -20,6 +21,7 @@ import { bearerToken, readBody, sendJson } from "./http";
 import { answerActivity, cancelSessions, enterActivity, expireSessions, notices, pollEvents } from "./sessions";
 
 const HEARTBEAT_MS = 45_000;
+const HEARTBEAT_INTERVAL_MS = 15_000;
 
 type THttpRouteCtx = {
 	userId?: number;
@@ -87,10 +89,13 @@ export type TPluginCtx = {
 type TLivePresence = {
 	activities: TActivity[];
 	seenAt: number;
+	contactAt?: number;
+	helperVersion?: string;
 };
 
 const tokens = new Map<string, number>();
 const presence = new Map<number, TLivePresence>();
+const browserBuilds = new Map<number, TPluginBuild>();
 let discordApi = parseSettings(undefined);
 let stopExpiry: (() => void) | undefined;
 
@@ -158,14 +163,36 @@ const logPresence = async (
 	ctx.logger.log(`activity from ${who}: ${activitySummary(activities)}`);
 };
 
-const recordHeartbeat = (ctx: TPluginCtx, userId: number, activities: TActivity[]) => {
+const validVersion = (value: string) =>
+	value.length <= 64 && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(value);
+
+function helperVersion(req: IncomingMessage) {
+	const version = /^sharkord-rpc-helper\/([^\s]+)$/.exec(req.headers["user-agent"] ?? "")?.[1];
+
+	return version && validVersion(version) ? version : undefined;
+}
+
+function readRevision(value: string | null) {
+	return value && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
+}
+
+const recordHeartbeat = (ctx: TPluginCtx, req: IncomingMessage, userId: number, activities: TActivity[]) => {
 	const connected = liveActivities(userId) !== undefined;
 
-	presence.set(userId, { activities, seenAt: Date.now() });
+	presence.set(userId, { activities, seenAt: Date.now(), helperVersion: helperVersion(req) ?? presence.get(userId)?.helperVersion });
 
 	if (!connected)
 		ctx.push.toUser(userId, { helperConnected: true });
 };
+
+function recordContact(req: IncomingMessage, userId: number) {
+	const live = presence.get(userId);
+
+	if (live) {
+		live.contactAt = Date.now();
+		live.helperVersion = helperVersion(req) ?? live.helperVersion;
+	}
+}
 
 const disconnectHelper = (ctx: TPluginCtx, userId: number) => {
 	cancelSessions(userId, ctx.push.toUser);
@@ -215,7 +242,7 @@ const handleActivity = async (
 
 	const previous = presence.get(userId);
 
-	recordHeartbeat(ctx, userId, activities);
+	recordHeartbeat(ctx, req, userId, activities);
 
 	if (!isDeepStrictEqual(previous?.activities ?? [], activities)) {
 		expireSessions(liveActivities, ctx.push.toUser);
@@ -270,11 +297,13 @@ const handleEvents = async (
 			return;
 		}
 
+		recordContact(req, userId);
 		sendJson(res, 200, answerActivity(userId, body, liveActivities, ctx.push.toUser, body.applicationId));
 
 		return;
 	}
 
+	recordContact(req, userId);
 	pollEvents(userId, body?.subscriptions, res, liveActivities, ctx.push.toUser, body?.ack);
 };
 
@@ -291,12 +320,14 @@ const handlePing = (
 		return;
 	}
 
-	recordHeartbeat(ctx, userId, presence.get(userId)?.activities ?? []);
+	const live = presence.get(userId);
+
+	recordHeartbeat(ctx, req, userId, live?.activities ?? []);
 	sendJson(res, 200, { ok: true });
 };
 
 const handlePresence = (
-	_req: IncomingMessage,
+	req: IncomingMessage,
 	res: ServerResponse,
 	routeCtx: THttpRouteCtx
 ) => {
@@ -307,6 +338,12 @@ const handlePresence = (
 
 		return;
 	}
+
+	const query = new URLSearchParams(req.url?.split("?")[1]);
+	const version = query.get("version");
+
+	if (version && validVersion(version))
+		browserBuilds.set(viewerId, { version, revision: readRevision(query.get("revision")) });
 
 	const cutoff = Date.now() - HEARTBEAT_MS;
 
@@ -488,6 +525,31 @@ async function onLoad(ctx: TPluginCtx) {
 	});
 
 	ctx.actions.register({
+		name: "getHelperConnections",
+		requiresNativePermission: "MANAGE_PLUGINS",
+		async executes() {
+			const serverTime = Date.now();
+			const cutoff = serverTime - HEARTBEAT_MS;
+			const connections: THelperConnections["connections"] = [];
+
+			for (const [userId, live] of presence)
+				if (live.seenAt >= cutoff)
+					connections.push({
+						route: "direct",
+						userId,
+						helperVersion: live.helperVersion,
+						clientBuild: browserBuilds.get(userId),
+						seenAt: live.contactAt ?? live.seenAt
+					});
+
+			connections.sort((a, b) =>
+				a.userId - b.userId);
+
+			return { connections, serverBuild: { version: pluginBuild.version, revision: readRevision(pluginBuild.revision) }, serverTime, heartbeatMs: HEARTBEAT_INTERVAL_MS };
+		}
+	});
+
+	ctx.actions.register({
 		name: "getDiscordApiSettings",
 		requiresNativePermission: "MANAGE_PLUGINS",
 		async executes() {
@@ -575,6 +637,7 @@ function onUnload() {
 	cancelSessions();
 	tokens.clear();
 	presence.clear();
+	browserBuilds.clear();
 	discordApi = parseSettings(undefined);
 	clearRateLimit();
 	stopArtwork();

@@ -98,6 +98,23 @@ type TPresencePush = {
 
 type TPublicPush = TPresencePush | { cdnEnabled: boolean };
 
+type TPluginBuild = { version: string; revision?: string };
+
+type THelperConnection = {
+	route: "direct" | "client";
+	userId: number;
+	helperVersion?: string;
+	clientBuild?: TPluginBuild;
+	seenAt: number;
+};
+
+type THelperConnections = {
+	connections: THelperConnection[];
+	serverBuild: TPluginBuild;
+	serverTime: number;
+	heartbeatMs: number;
+};
+
 type TSharkord = {
 	actions: {
 		enterActivity: {
@@ -110,6 +127,7 @@ type TSharkord = {
 		};
 		linkHelper: { payload: Record<string, never>; response: { token: string } };
 		unlinkHelper: { payload: Record<string, never>; response: { linked: boolean } };
+		getHelperConnections: { payload: Record<string, never>; response: THelperConnections };
 		getDiscordApiSettings: { payload: Record<string, never>; response: TDiscordApiSettings };
 		saveDiscordApiSettings: { payload: TDiscordApiSettings; response: TDiscordApiSettings };
 		checkDiscordApi: { payload: Record<string, never>; response: { ok: boolean } };
@@ -126,6 +144,8 @@ export type {
 	TActivitySecrets,
 	TActivityTimestamps,
 	TDiscordApiSettings,
+	THelperConnections,
+	TPluginBuild,
 	TPresencePush,
 	TPresenceUpdate,
 	TSessionAction,

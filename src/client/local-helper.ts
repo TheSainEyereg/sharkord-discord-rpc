@@ -8,6 +8,7 @@ type LocalMessage = {
 	version?: number;
 	challenge?: string;
 	type?: string;
+	helperVersion?: string;
 	proof?: string;
 	publicKey?: string;
 };

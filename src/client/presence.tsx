@@ -7,6 +7,7 @@ import { ActivityCard, ActivityHint, ActivityIcon, TypeIcon } from "./activity-c
 import { memberOffline, shortLabel, snapshot, updatePresence, type PublicActivity } from "./display";
 import { clearArtwork, loadArtwork, setArtworkProxy, syncImages } from "./artwork";
 import { SessionButtons, SessionInbox, noticeText } from "./session-buttons";
+import { clientBuild } from "./client-build";
 import { createPresenceRefresh } from "./refresh";
 import { useLocalHelperPresence } from "./local-helper";
 import { useHelperDownloadUrl } from "./releases";
@@ -292,7 +293,7 @@ const { refresh, stop } = createPresenceRefresh(async (signal) => {
 	request = { changedUsers, proxyChanged: false, sessionsChanged: false };
 
 	try {
-		const response = await fetchRoute("/presence", { signal });
+		const response = await fetchRoute(`/presence?${new URLSearchParams(clientBuild)}`, { signal });
 
 		if (!response.ok)
 			throw new Error(`Presence request failed (${response.status})`);

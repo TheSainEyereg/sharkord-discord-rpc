@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { expect, spyOn, test } from "bun:test";
-import type { TUserData } from "../contract";
+import type { THelperConnections, TUserData } from "../contract";
 import { onLoad, onUnload, presence, tokens, type TPluginCtx } from "./index";
 
 const mockCtx = () => {
@@ -14,6 +14,7 @@ const mockCtx = () => {
 	) => unknown>();
 
 	const actions = new Map<string, (ctx: { userId: number }, payload?: unknown) => Promise<unknown>>();
+	const actionPermissions = new Map<string, string>();
 	const store = new Map<number, TUserData>();
 	const storage = new Map<string, unknown>();
 	const errors: string[] = [];
@@ -61,9 +62,13 @@ const mockCtx = () => {
 		actions: {
 			register(action: {
 				name: string;
+				requiresNativePermission?: string;
 				executes: (ctx: { userId: number }, payload?: unknown) => Promise<unknown>;
 			}) {
 				actions.set(action.name, action.executes);
+
+				if (action.requiresNativePermission)
+					actionPermissions.set(action.name, action.requiresNativePermission);
 			}
 		},
 		storage: {
@@ -120,6 +125,7 @@ const mockCtx = () => {
 		errors,
 		routes,
 		actions,
+		actionPermissions,
 		store,
 		storage,
 		pushes,
@@ -333,6 +339,94 @@ test("idle helper status follows heartbeats, expiry and unlinking privately", as
 		expect(await connected(7)).toBe(false);
 		expect(mock.privatePushes).toEqual([online, offline, online, offline]);
 		expect(mock.pushes).toHaveLength(0);
+	} finally {
+		onUnload();
+	}
+});
+
+test("helper diagnostics ignore client builds supplied by helpers and expire with presence", async () => {
+	const mock = mockCtx();
+
+	mock.store.set(7, { helperToken: "test-token" });
+	await onLoad(mock.ctx as TPluginCtx);
+
+	try {
+		const list = async () =>
+			await mock.actions.get("getHelperConnections")!({ userId: 7 }) as THelperConnections;
+
+		expect(mock.actionPermissions.get("getHelperConnections")).toBe("MANAGE_PLUGINS");
+		expect((await list()).connections).toEqual([]);
+
+		const clientBuild = { version: "0.1.1", revision: "a".repeat(64) };
+		const req = mockReq("test-token", JSON.stringify({ activities: [], clientBuild }));
+
+		req.headers["user-agent"] = "sharkord-rpc-helper/0.1.2";
+		await mock.routes.get("POST /activity")!(req, mockRes().res, {});
+
+		const snapshot = await list();
+
+		expect(snapshot.heartbeatMs).toBe(15_000);
+		expect(snapshot.serverBuild.version).toMatch(/^\d+\.\d+\.\d+/);
+		expect(snapshot.connections).toEqual([{
+			route: "direct",
+			userId: 7,
+			helperVersion: "0.1.2",
+			clientBuild: undefined,
+			seenAt: presence.get(7)!.seenAt
+		}]);
+		expect(JSON.stringify(snapshot)).not.toContain("test-token");
+
+		const ping = mockReq("test-token", "");
+
+		ping.headers["user-agent"] = "sharkord-rpc-helper/0.1.1";
+		await mock.routes.get("POST /ping")!(ping, mockRes().res, {});
+		expect((await list()).connections[0].helperVersion).toBe("0.1.1");
+		await mock.routes.get("POST /ping")!(mockReq("test-token", ""), mockRes().res, {});
+		expect((await list()).connections[0].helperVersion).toBe("0.1.1");
+
+		presence.get(7)!.seenAt = 0;
+		expect((await list()).connections).toEqual([]);
+	} finally {
+		onUnload();
+	}
+});
+
+test("only authenticated browser snapshots update the client build independently of helper presence", async () => {
+	const mock = mockCtx();
+
+	mock.store.set(7, { helperToken: "test-token" });
+	await onLoad(mock.ctx as TPluginCtx);
+
+	try {
+		const list = async () =>
+			await mock.actions.get("getHelperConnections")!({ userId: 7 }) as THelperConnections;
+
+		const req = mockReq(undefined, "");
+
+		req.url = "/presence?version=0.1.2";
+		await mock.routes.get("GET /presence")!(req, mockRes().res, { userId: 7 });
+		expect((await list()).connections).toEqual([]);
+
+		await mock.routes.get("POST /activity")!(mockReq("test-token", JSON.stringify({ activities: [] })), mockRes().res, {});
+		expect((await list()).connections[0].clientBuild).toEqual({ version: "0.1.2" });
+
+		const revision = "b".repeat(64);
+
+		req.url += `&revision=${revision}`;
+		await mock.routes.get("GET /presence")!(req, mockRes().res, { userId: 8 });
+		expect((await list()).connections[0].clientBuild?.revision).toBeUndefined();
+		await mock.routes.get("GET /presence")!(req, mockRes().res, { userId: 7 });
+
+		const forged = { activities: [], clientBuild: { version: "9.9.9", revision: "a".repeat(64) } };
+
+		await mock.routes.get("POST /activity")!(mockReq("test-token", JSON.stringify(forged)), mockRes().res, {});
+		expect((await list()).connections[0].clientBuild).toEqual({ version: "0.1.2", revision });
+
+		req.url = "/presence?version=0.1.0";
+		await mock.routes.get("GET /presence")!(req, mockRes().res, { userId: 7 });
+		req.url = "/presence";
+		await mock.routes.get("GET /presence")!(req, mockRes().res, { userId: 7 });
+		expect((await list()).connections[0].clientBuild).toEqual({ version: "0.1.0" });
 	} finally {
 		onUnload();
 	}

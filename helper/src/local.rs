@@ -250,7 +250,11 @@ async fn handle(
 
     let nonce = random_bytes::<32>().ok()?;
     let challenge = hex(&nonce);
-    send(&mut socket, json!({"version":1,"challenge":challenge})).await?;
+    send(
+        &mut socket,
+        json!({"version":1,"challenge":challenge,"helperVersion":env!("CARGO_PKG_VERSION")}),
+    )
+    .await?;
     let request = read_json(&mut socket).await?;
     let account = tag_field(&request, "userId")?;
     let server = account_url(&origin, account)?;
@@ -307,7 +311,11 @@ async fn handle(
     if registrations.is_empty() {
         return None;
     }
-    send(&mut socket, json!({"type":"connected"})).await?;
+    send(
+        &mut socket,
+        json!({"type":"connected","helperVersion":env!("CARGO_PKG_VERSION")}),
+    )
+    .await?;
 
     // WebSocket ping/pong is handled by the browser even when its JS timers slow down.
     let mut ping = interval(Duration::from_secs(15));

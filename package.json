@@ -9,7 +9,7 @@
     "check": "tsc --noEmit",
     "lint": "eslint .",
     "test": "bun test src",
-    "build": "bun .repos/plugin-builder/src/cli.ts build",
+    "build": "bun scripts/build.ts",
     "dev": "bun .repos/plugin-builder/src/cli.ts dev"
   },
   "devDependencies": {
