@@ -3,7 +3,7 @@ import { Avatar, AvatarFallback, AvatarImage, Button, SettingsSection } from "@s
 import { useEffect, useState } from "react";
 import type { THelperConnections, TSharkord } from "../contract";
 import { avatarUrl, initials } from "./member-avatar";
-import { matchesServerBuild } from "./client-build";
+import { formatBuild, matchesServerBuild } from "./client-build";
 
 const callAction = createCallAction<TSharkord>();
 const contactTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "long" });
@@ -45,6 +45,8 @@ export function HelperConnections() {
 		};
 	}, []);
 
+	const serverTitle = data && `Server plugin ${formatBuild(data.serverBuild)}`;
+
 	const members = new Map(users.map((user) =>
 		[user.id, user]));
 
@@ -74,7 +76,7 @@ export function HelperConnections() {
 										const direct = route === "direct";
 										const mismatch = !matchesServerBuild(clientBuild, data.serverBuild);
 
-										const revision = clientBuild?.revision?.slice(0, 9) ?? "unknown";
+										const version = formatBuild(clientBuild);
 										const user = members.get(userId);
 										const member = user?.name ?? "Unknown member";
 										const avatar = avatarUrl(user?.avatar);
@@ -104,8 +106,8 @@ export function HelperConnections() {
 												>
 													{helperVersion ?? "Unknown"}
 												</span>
-												<span className={mismatch ? "text-destructive wrap-anywhere" : "wrap-anywhere"} title={clientBuild?.revision}>
-													{clientBuild ? `${clientBuild.version} (${revision})` : "Unknown"}
+												<span className={mismatch ? "text-destructive wrap-anywhere" : "wrap-anywhere"} title={serverTitle}>
+													{version}
 												</span>
 												<span className={overdue ? "tabular-nums text-destructive" : "tabular-nums"} title={lastSeen}>
 													{seconds}
